@@ -1,0 +1,5 @@
+identifier	site	installed	nt_original	nt_installed
+KRAS	12	V		
+HRAS	12	V		
+NRAS	12	V		
+BRAF	600	E		

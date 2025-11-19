@@ -1,0 +1,187 @@
+.App {
+  --color-text-strong: #2f3748;
+  --color-text-medium: #485168;
+  --color-text-light: #66718a;
+  background-color: #f2f6fb;
+  font-family: sans-serif;
+  padding: 5px;
+  min-height: 100vh;
+}
+
+.App-header {
+  background: #f2f6fb;
+  padding: 4px 20px 12px;
+  margin: 0 auto 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  max-width: 1400px;
+}
+
+.header-copy h1 {
+  font-size: 1.35rem;
+  margin: 0 0 8px 0;
+  color: var(--color-text-strong);
+}
+
+.header-copy p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-medium);
+}
+
+.header-copy {
+  max-width: 80%;
+}
+
+.logo {
+  display: block;
+  height: 200px;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.App-header p {
+  font-size: 1.1rem;
+  color: #555;
+  margin: 0;
+}
+
+.container {
+  display: flex;
+  gap: 30px;
+  margin: 0 auto 40px;
+  max-width: 1400px;
+}
+
+.table-section {
+  background: white;
+  padding: 20px;
+  border-radius: 10px;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+  flex: 1;
+}
+
+.table-section h3 {
+  margin-top: 0;
+  margin-bottom: 15px;
+}
+
+.table-section label {
+  margin-left: 15px;
+  font-weight: normal;
+  color: var(--color-text-light);
+}
+
+.table-section input[type="checkbox"] {
+  margin-right: 5px;
+}
+
+.summary-stats {
+  background-color: #f8f9fa;
+  padding: 10px;
+  border-radius: 4px;
+  margin-bottom: 15px;
+  font-size: 14px;
+  color: var(--color-text-light);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  font-size: 12px;
+}
+
+table th,
+table td {
+  border: 1px solid #ccc;
+  padding: 8px;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--color-text-light);
+}
+
+table th {
+  background-color: #f8f9fa;
+  font-weight: bold;
+}
+
+table tbody tr {
+  cursor: pointer;
+}
+
+table tbody tr:hover {
+  background-color: #f0f8ff;
+}
+
+table tbody tr.selected {
+  background-color: #e3f2fd;
+  border: 2px solid #2196f3;
+}
+
+.visualization {
+  background: white;
+  padding: 20px;
+  border-radius: 10px;
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+}
+
+.visualization h4 {
+  margin-top: 0;
+  color: var(--color-text-medium);
+}
+
+.selected-result-info {
+  background-color: #f8f9fa;
+  padding: 15px;
+  border-radius: 4px;
+  margin-bottom: 15px;
+}
+
+.selected-result-info h5 {
+  margin: 0 0 10px 0;
+  color: var(--color-text-medium);
+}
+
+.selected-result-info p {
+  margin: 5px 0;
+  font-size: 14px;
+  color: var(--color-text-light);
+}
+
+.sequence-info {
+  background-color: #fff;
+  border: 1px solid #ddd;
+  padding: 15px;
+  border-radius: 4px;
+}
+
+.sequence-info p {
+  margin: 10px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  font-size: 12px;
+  word-break: break-all;
+  color: var(--color-text-light);
+}
+
+.sequence-info strong {
+  color: var(--color-text-medium);
+}
+
+.section-heading {
+  color: var(--color-text-medium);
+}
+
+.preview-list {
+  padding-left: 20px;
+  color: var(--color-text-light);
+}
+
+.preview-footnote {
+  color: var(--color-text-light);
+  font-size: 0.9rem;
+}

@@ -1,0 +1,7 @@
+requests
+biopython
+pandas
+numpy
+swalign
+lxml
+pyyaml

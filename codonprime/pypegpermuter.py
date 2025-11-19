@@ -1,0 +1,1462 @@
+import os
+import json
+import sys
+import yaml
+import pandas as pd
+from Bio import SeqIO
+from Bio.Seq import Seq
+from Bio import Entrez
+import Bio.Align
+from lxml import etree
+from io import StringIO
+from subprocess import call,run
+import multiprocessing as mp
+import numpy as np
+from itertools import product
+import hashlib
+import swalign
+import gzip
+import pickle
+COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
+COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
+DEFAULT_BLASTDB_PATH="../data/blastdb/hg38"
+SUB_WIN_LIMIT=30
+
+ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
+                                  mismatch_score=-1,
+                                  open_gap_score=-3,
+                                  extend_gap_score=-1,
+                                  mode='global',
+                                  target_left_gap_score=-10,
+                                  target_right_gap_score=-10,
+                                  query_left_gap_score=-0,
+                                  query_right_gap_score=-0)
+Entrez.email='zimbardo@stanford.edu'
+codon_chart={
+  "A": ("GCT", "GCC", "GCA", "GCG"),
+  "C": ("TGT", "TGC"),
+  "D": ("GAT", "GAC"),
+  "E": ("GAA", "GAG"),
+  "F": ("TTT", "TTC"),
+  "G": ("GGT", "GGC", "GGA", "GGG"),
+  "H": ("CAT", "CAC"),
+  "I": ("ATT", "ATC", "ATA"),
+  "K": ("AAA", "AAG"),
+  "L": ("TTA", "TTG", "CTT", "CTC", "CTA", "CTG"),
+  "M": ("ATG",),
+  "N": ("AAT", "AAC"),
+  "P": ("CCT", "CCC", "CCA", "CCG"),
+  "Q": ("CAA", "CAG"),
+  "R": ("CGT", "CGC", "CGA", "CGG", "AGA", "AGG"),
+  "S": ("TCT", "TCC", "TCA", "TCG", "AGT", "AGC"),
+  "T": ("ACT", "ACC", "ACA", "ACG"),
+  "V": ("GTT", "GTC", "GTA", "GTG"),
+  "W": ("TGG",),
+  "Y": ("TAT", "TAC"),
+  "*": ("TAA", "TAG", "TGA"),
+}
+decodon_chart={ vv : k for k,v in codon_chart.items() for vv in v }
+
+aa_symbol_convert={
+ 'Ala' : 'A' ,
+ 'Cys' : 'C' ,
+ 'Asp' : 'D' ,
+ 'Glu' : 'E' ,
+ 'Phe' : 'F' ,
+ 'Gly' : 'G' ,
+ 'His' : 'H' ,
+ 'Ile' : 'I' ,
+ 'Lys' : 'K' ,
+ 'Leu' : 'L' ,
+ 'Met' : 'M' ,
+ 'Asn' : 'N' ,
+ 'Pro' : 'P' ,
+ 'Gln' : 'Q' ,
+ 'Arg' : 'R' ,
+ 'Ser' : 'S' ,
+ 'Thr' : 'T' ,
+ 'Trp' : 'W' ,
+ 'Tyr' : 'Y' ,
+ 'Val' : 'V' ,
+ 'Ter' : '*' ,
+}
+
+ref=dict(
+exon=None,
+rna=None,
+cds=None,
+gene=None,
+)
+
+DATA='../data/'
+
+converters=dict()
+
+
+def load_gff(k,force=False) : 
+
+    if (ref.get(k) is None) or force :
+        #ref[k]=pd.read_csv(DATA+k+'.csv.gz',low_memory=False,keep_default_na=False)
+        #ref[k]=pd.read_parquet(DATA+k+'.parquet',engine='fastparquet')
+        ref[k]=pd.read_feather(DATA+k+'.feather')
+    return ref[k]
+
+def load_converter(key,force=False) : 
+    if (converters.get(key) is None) or force : 
+        with gzip.open('../data/'+key+'.json.gz','rb') as f : 
+            converters[key]=json.loads(f.read().decode())
+
+        if key == 'e2s' : 
+            converters['e2s']={ int(k) : v for k,v in converters['e2s'].items() }
+        if key == 's2e' : 
+            converters['s2e']={ k : int(v) for k,v in converters['e2s'].items() }
+
+    return converters[key]
+
+def save_hs(necessaries,path) :
+    with open(path,'wb') as f :
+        pickle.dump(necessaries,f)
+
+def load_hs(path) :
+    with open(path,'rb') as f :
+        necessaries=pickle.load(f)
+    return necessaries
+
+
+_smat=swalign.NucleotideScoringMatrix(2,-1)
+_aligner=swalign.LocalAlignment(_smat,globalalign=True,gap_penalty=-3,gap_extension_penalty=-3)
+
+def smells_like_protein_accession(identifier) : 
+    if str(identifier).startswith('NP_') : return True
+    if str(identifier).startswith('XP_') : return True
+    return False
+
+def smells_like_transcript_accession(identifier) : 
+    if str(identifier).startswith('NM_') : return True
+    if str(identifier).startswith('XM_') : return True
+    return False
+
+def smells_like_clinvar_accession(identifier) : 
+    if str(identifier).startswith('VCV') : return True
+    return False
+
+def eid_from_symbol(symbol) : 
+    searchresult=Entrez.read(
+        Entrez.esearch(
+            db='gene',
+            retmax=1,
+            term=symbol+'[symbol] 9606[TaxID]',
+            ))
+    eid=searchresult['IdList'][0]
+    try :
+        int(eid)
+    except ValueError : 
+        raise ValueError('Symbol {} could not be converted into Entrez Gene ID'.format(symbol))
+    return eid
+
+def xscript_to_protein_remote(xscript_acc) : 
+        linkresult=Entrez.read(
+                Entrez.elink(
+                    db='protein',
+                        dbfrom='nuccore',
+                        id=xscript_acc,
+                        retmode='xml',
+                        idtype='acc',
+                        linkname='nuccore_protein'
+                )
+                )
+        prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+        return prot_acc
+
+def _dtint(arg) : 
+    try :
+        int(arg) 
+        return True
+    except ValueError : 
+        return False
+
+def validate_site(site) : 
+    try :
+        ispos= site > 0 
+    except ValueError : 
+        return False
+    return ispos
+
+def validate_dest(dest) : 
+    return dest in codon_chart.keys()
+
+
+def gene_to_mane_remote(gene_identifier) : 
+        if _dtint(gene_identifier) : 
+            geneid=gene_identifier
+        else: 
+            geneid=eid_from_symbol(gene_identifier)
+
+        linkresult=Entrez.read(
+                Entrez.elink(
+                        db='protein',
+                        dbfrom='gene',
+                        id=str(geneid),
+                        retmode='xml',
+                        idtype='acc',
+                        term=' "MANE Select"[keyword]',
+                        linkname='gene_protein_refseq'
+                    )
+                )
+        prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+        return prot_acc
+
+
+def _versionless(acc) :
+    if type(acc) != str : return acc
+    if '.' in acc : 
+        return '.'.join(acc.split('.')[:-1])
+    return acc
+
+def extract_exons(featdict) : 
+
+    elist=list()
+
+    for interval in featdict.get('GBFeature_intervals',list()) : 
+        elist.append([  int(interval.get('GBInterval_from','-1')),
+                        int(interval.get('GBInterval_to','-1'))
+                        ])
+
+    return np.array(elist,dtype=int) 
+
+def extract_symbol(featdict) :
+    for q in featdict.get('GBFeature_quals',list()) : 
+        if q.get('GBQualifier_name','') == 'gene' : 
+            return q.get('GBQualifier_value','no_symbol')
+    return 'no_symbol'
+
+
+def protein_to_refseqgene_remote(protein_acc) :
+        linkresult=Entrez.read(
+                        Entrez.elink(
+                                  db='nuccore',
+                                  dbfrom='protein',
+                                  id=protein_acc,
+                                  retmode='xml',
+                                  idtype='acc',
+                                  term=' RefSeqGene[keyword]'))
+        refseqgene_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+        return refseqgene_acc.split('.')
+
+
+def get_refseqgene_record(rsg_acc) : 
+    return Entrez.read(
+                Entrez.efetch(
+                    db='nuccore',
+                    id=rsg_acc,
+                    idtype='acc',
+                    rettype='gb',
+                    retmode='xml',
+                ))[0]
+
+def extract_necessaries_from_rsg_record(rsg,acc) :
+
+    ntseq=rsg.get('GBSeq_sequence','').upper()
+
+    if len(ntseq) < 1 : 
+        raise ValueError('NT sequence could not be found in gene record.')
+
+    #cds_iter=filter(lambda fd : fd.get('GBFeature_key','') == 'CDS',featlist)
+    #fd_iter_thru_qualifiers=map(lambda fd : iter(fd['GBFeature_quals']),cds_iter)
+    ## the above is an iterable of iterables
+    #filter_qualifiers=map(filter(lambda qi : any([ q.get('GBQualifier_value') == acc for q in qi ])),
+    #                             fd_iter_thru_qualifiers)
+
+
+    exons_found=False
+    src_found=False
+    featlist=rsg.get('GBSeq_feature-table',list())
+    acc_cds_feat=dict()
+    src_feat=dict()
+    src_from=1
+    for featdict in featlist  : 
+        if featdict.get('GBFeature_key','') == 'CDS' : 
+            for q in featdict.get('GBFeature_quals',list()) : 
+                if _versionless(q.get('GBQualifier_value','')) == acc : 
+                    acc_cds_feat=featdict
+                    exons_found=True
+                    break
+        if featdict.get('GBFeature_key','')=='source' : 
+            intervals=featdict.get('GBFeature_intervals',[dict(),])[0]
+            src_from=intervals.get('GBInterval_from',0)
+            #srcto=intervals.get('GBInterval_to',len(ntseq))
+            src_found=True
+        if exons_found and src_found: 
+            break
+    else : 
+        raise ValueError('Accession {} could not be found in gene record'.format(acc))
+
+    exons=extract_exons(acc_cds_feat)
+    name=extract_symbol(acc_cds_feat)
+    strand='-' if any(map(lambda keys : 'GBInterval_iscomp' in keys,acc_cds_feat.get('GBFeature_intervals',[dict(),]))) \
+            else '+'
+
+    retdict=dict(
+        name=name,
+        acc=acc,
+        ntseq=ntseq,
+        exons=exons,
+        strand=strand,
+        startcoord=src_from,
+    )
+
+    return retdict
+
+def from_clinvar_xml(identifier) : 
+    if _dtint(identifier) : 
+        use_identifier='VCV{:0>9d}'.format(int(identifier))
+    else : 
+        use_identifier=identifier
+
+    h=Entrez.efetch(db='clinvar',id=use_identifier,retmode='xml',idtype='acc',rettype='vcv')
+    x=etree.parse(h)
+    vararch=x.findall('.//VariationArchive')[0]
+    return parse_variant_name(vararch.attrib['VariationName'])
+
+def parse_variant_name(clinvar_variant_name) : 
+    transcript=clinvar_variant_name.split('.')[0] # will be versionless
+    protchange=clinvar_variant_name.split('p.')[-1][:-1]
+    start_aa=aa_symbol_convert.get(protchange[:3],'UNK_AA')
+    installed_aa=aa_symbol_convert.get(protchange[-3:],'UNK_AA')
+    res_no=protchange[3:-3]
+
+    return (transcript,res_no,installed_aa)
+
+def get_from_clinvar(clinvar_identifier) : 
+    if smells_like_transcript_accession(clinvar_identifier) : 
+        return get_single_remote(*parse_variant_name(clinvar_identifier))
+    return get_single_remote(*from_clinvar_xml(clinvar_identifier))
+
+def parse_cosmic_mutation_aa(cosmic_mutation_aa) :
+
+    protchange=cosmic_mutation_aa.split('p.')[-1]
+    start_aa=protchange[0]
+    installed_aa=protchange[-1]
+    res_no=protchange[1:-1]
+
+    return (res_no,installed_aa)
+    
+
+import requests
+def get_from_cosmic(cosmic_identifier) :
+    cosmic_resp=requests.get(
+            url=COSMIC_SEARCH_URL,
+            params={
+                'terms'   : cosmic_identifier,
+                'sf'      : 'GenomicMutationID',
+                'df'      : COSMIC_DF,
+                'grchv'   : 37,
+                'maxList' : 500,
+                })
+    cosmic_resp_j=json.loads(cosmic_resp.content.decode())
+    cosmic_goods=dict(zip(COSMIC_DF.split(','),cosmic_resp_j[-1][0]))
+    xid=_versionless(cosmic_goods['AccessionNumber'])
+    res_no,installed_aa=parse_cosmic_mutation_aa(cosmic_goods['MutationAA'])
+
+    esearch_results=Entrez.read(
+            Entrez.esearch(
+                db='protein',
+                term='{} AND RefSeq'.format(xid),
+                retmode='xml',
+                idtype='acc',
+    ))
+
+    protein_id=esearch_results['IdList'][0]
+
+    return get_single_remote(protein_id,res_no,installed_aa)
+
+def core_remote_retrieval(identifier,res_number,dest_aa) : 
+    if smells_like_protein_accession(identifier) : 
+        acc=_versionless(identifier) 
+    elif smells_like_transcript_accession(identifier) : 
+        acc=_versionless(xscript_to_protein_remote(_versionless(identifier)))
+    else : 
+        acc=_versionless(gene_to_mane_remote(identifier))
+
+    rsg_acc=protein_to_refseqgene_remote(acc)
+    rsg=get_refseqgene_record(rsg_acc)
+    guts=extract_necessaries_from_rsg_record(rsg,acc)
+    return guts
+
+def core_context_generation(res_number,dest_aa,hs,reference=None,nt_original="",nt_installed="") : 
+
+    if type(hs) == str : 
+        realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'))
+    else :
+        realhs=hs
+
+    if reference is None : 
+        reference='_'.join([realhs.name,str(res_number),dest_aa])
+
+    vs=realhs.gen_vcs_by_aa(int(res_number),str(dest_aa))
+    pams=[ realhs.pams_for_variant(v,max_dist=SUB_WIN_LIMIT+5) for v in vs ]
+    varstack=set()
+    for v,pl in zip(vs,pams) :
+        for p in pl :
+            varstack |= set(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,realhs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT))))
+
+    return [ (*v.to_context(realhs),reference,'Flex/Strict') for v in sorted(varstack) ]
+
+def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
+
+    guts=core_remote_retrieval(identifier,res_number,dest_aa)
+    hs=HybridSequence(**guts)
+    cgs=core_context_generation(res_number,dest_aa,hs,reference=reference,nt_original=nt_original,nt_installed=nt_installed)
+    return cgs
+
+def get_single_local(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
+    guts=core_local_retrieval_single(identifier,res_number,dest_aa)
+    hs=HybridSequence(**guts)
+    cgs=core_context_generation(res_number,dest_aa,hs,reference=reference,nt_original=nt_original,nt_installed=nt_installed)
+    return cgs
+
+def xscript_to_protein_local(xscripts) : 
+    x2p=load_converter('x2p')
+    if type(xscripts) == str : 
+        return converters['x2p'].get(xscripts,'ERR_BAD_XSCRIPT')
+    return list(map(converters['x2p'].get,xscripts))
+
+def gene_to_mane_local(identifiers) : 
+
+    if not pd.api.types.is_list_like(identifiers) : 
+        identifiers=[identifiers,]
+
+    sym2mane=load_converter('sym2mane')
+    peek=identifiers[0]
+    if _dtint(peek)   :
+        e2s=load_converter('e2s')
+        ol=list(map(sym2mane.get,map(e2s.get,map(int,identifiers))))
+    else: 
+        ol=list(map(sym2mane.get,identifiers))
+
+    if len(identifiers) == 1 : 
+        return ol[0]
+    else : 
+        return ol
+
+def core_local_retrieval_single(identifier,res_number,aa) :
+    if smells_like_protein_accession(identifier) : 
+        acc=_versionless(identifier) 
+    elif smells_like_transcript_accession(identifier) : 
+        acc=_versionless(xscript_to_protein_local(_versionless(identifier)))
+    else : 
+        acc=_versionless(gene_to_mane_local(identifier))
+
+    guts=get_necessaries_from_acc_single(acc)
+    return guts
+
+def get_necessaries_from_acc_single(protein_acc,name=None) :
+    """ get nucleotide sequence from gff feature
+
+        searches the gff table for [attribute] in the attribute column 
+        (by pandas.Series.str.contains) and [feature] in the feature column.
+        Finds the first and last nucleotide index for that feature 
+        (potentially across multiple rows for genes w/ mutliple exons)
+        and then uses blastdbcmd to retrieve nucleotides within that interval
+        plus [padding] nucleotides on either side.
+    """
+
+    if name is None : name =_versionless(protein_acc)
+    genome_acc,(winbound_left,winbound_right),exons,strand=_acc_to_fetchable(protein_acc)
+    nts=get_nt_seq_single(genome_acc,[winbound_left,winbound_right])
+    guts=dict(name=name,acc=genome_acc,ntseq=nts,exons=exons,strand=strand,startcoord=winbound_left)
+
+    return guts
+
+def get_nt_seq_single(acc,ntrange,blastdb_path=DEFAULT_BLASTDB_PATH) : 
+    sp=run(['blastdbcmd','-entry',acc,'-range',''.join([str(ntrange[0]),'-',str(ntrange[1])]),'-db',blastdb_path ],capture_output=True)
+    sio=StringIO(sp.stdout.decode(encoding='utf-8'))
+    sio.seek(0)
+    entees=SeqIO.read(sio,format='fasta')
+    es=str(entees.seq)
+    return es
+
+def _acc_to_fetchable(protein_acc,padding=100) : 
+    cds=load_gff('cds')
+    protein_acc=_versionless(protein_acc)
+    relevant_rows=cds[ cds.protein_id.apply(_versionless).eq(protein_acc) ]
+    exons=relevant_rows[['start','end']].values
+    #acc=(relevant_rows.seqname.iloc[0]).split('.')[0]
+    genome_acc=_versionless(relevant_rows.seqname.iloc[0])
+    strand=relevant_rows.strand.iloc[0]
+    winbound_left=exons.min()-padding
+    winbound_right=exons.max()+padding
+    return (genome_acc,[winbound_left,winbound_right],exons,strand)
+
+def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=DEFAULT_BLASTDB_PATH) :
+
+    job_df=pd.DataFrame([ {'acc' : gacc, 'range' : '-'.join(map(str,w))} for gacc,w,exons,strand in blastdbcmd_necessaries ])
+    job_df.to_csv('/tmp/blastjob.txt',sep=' ',header=False,index=False)
+    blastout=run(['blastdbcmd','-entry_batch','/tmp/blastjob.txt','-db',blastdb_path,'-outfmt','%f','-out','/tmp/blastout'],
+                 capture_output=True)
+    from Bio import SeqIO
+    seqs=SeqIO.parse('/tmp/blastout',format='fasta')
+    seq_strs=[ str(s.seq) for s in seqs ]
+    if len(seq_strs) == 0 : 
+        raise ValueError(blastout.stderr)
+
+    return seq_strs
+
+def get_multiple_local(file,blastdb_path=DEFAULT_BLASTDB_PATH) : 
+    df=pd.read_csv(file,sep='\t').rename(columns=str.lower)
+    coldiff={'site','installed','identifier'}-set(df.columns)
+    if len(coldiff) > 0 : 
+        raise ValueError('The following columns were not found in tabular input : {}'.format(repr(coldiff)))
+
+    #1 make sure the identifiers are protein accs
+    if 'name' not in df.columns : 
+        df['name']=df.identifier.astype(str)+'_'+df.site.astype(str)+'_'+df.installed.astype(str)
+
+    if 'nt_original' not in df.columns : 
+        df['nt_original']=""
+        df['nt_installed']=""
+
+    peek=df['identifier'].iloc[0]
+    if smells_like_protein_accession(peek) : 
+        df['identifier']=df.identifier.map(_versionless)
+    elif smells_like_transcript_accession(peek) : 
+        df['identifier']=df.identifier.map(xscript_to_protein_local)
+    elif _dtint(peek) : # GeneID
+        e2s=load_converter('e2s')
+        sym2mane=load_converter('sym2mane')
+        df['identifier']=df.identifier.map(e2s.get).map(sym2mane)
+    else : # Symbol ? 
+        sym2mane=load_converter('sym2mane')
+        df['identifier']=df.identifier.map(sym2mane)
+
+    uacc=np.unique(df.identifier.values)
+
+    if len(uacc) == 1 : 
+        necessaries=[ get_necessaries_from_acc_single(uacc[0],padding=100), ]
+    else: 
+        procs=len(os.sched_getaffinity(0))
+        with mp.Pool(processes=procs) as p : 
+            blastdbcmd_necessaries=list(p.map(_acc_to_fetchable,uacc))
+            #ordered, matching uacc
+
+        ntseqs=batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=blastdb_path)
+        #ordered, matching uacc
+
+        necessaries=[ 
+            dict(name=uacc,acc=genome_acc,ntseq=ntseq,exons=exons,strand=strand,startcoord=winbound_left)
+            for uacc,(genome_acc,(winbound_left,winbound_right),exons,strand),ntseq in 
+                     zip(uacc,blastdbcmd_necessaries,ntseqs) ]
+
+    for n in necessaries : 
+        save_hs(n,'/tmp/'+n['name']+'.pickle')
+        # note that n['name'] above is a HybridSequence name, while
+        # r['name'] below is a variant name
+
+
+    jobs=[ (r.site,r.installed,r.identifier,r['name'],r.nt_original,r.nt_installed) for x,r in df.iterrows()]
+
+    procs=len(os.sched_getaffinity(0))
+    with mp.Pool(processes=procs) as p : 
+        contexts=p.starmap(core_context_generation,jobs)
+    from functools import reduce
+    return reduce(list.__add__,contexts)
+
+
+
+
+    
+# this line gets you the relevant coordinates of a gene under
+#sufh=Entrez.read(Entrez.esummary(db='gene',id=geneid,retmode='xml'))
+#sufh['DocumentSummarySet']['DocumentSummary'][0]['GenomicInfo'][0]
+# is
+#                       {
+#                       "ChrLoc": "12",
+#                       "ChrAccVer": "NC_000012.12",
+#                       "ChrStart": "25250928",
+#                       "ChrStop": "25205245",
+#                       "ExonCount": "7"
+#                    }
+
+
+
+def qrc(s) : 
+    """ quick reverse complement"""
+    o=''
+    #for i in np.arange(len(s)-1,-1,-1) : 
+    for i in range(len(s)-1,-1,-1) : 
+        o+=_complements[s[i]]
+    return o
+
+_complements={ 'A' : 'T' ,
+ 'T' : 'A',
+ 'C' : 'G', 
+ 'G' : 'C',
+ 'N' : 'N' }
+
+def qt(s,frame=0) : 
+    """quick translation"""
+    o=''
+    for i in range(frame,len(s)+1,3) : 
+        o += decodon_chart.get(s[i:i+3],'')
+    return o
+
+def _cigar2mask(cigar) :
+
+    mask=list()
+
+    for n,op in cigar : 
+        if op=='D' : continue
+        if op=='M' : 
+            mask += [True]*n
+            continue
+        if op == 'I' :
+            mask += [False]*n
+
+    return np.array(mask)
+
+
+def varcheck(func) : 
+    def checked_func(selfvar,othervar) : 
+        if not hasattr(othervar,'dest_nt') :
+            raise ValueError('Compared object '+repr(othervar)+' has no method `dest_nt`')
+        return func(selfvar,othervar)
+    return checked_func
+    
+    
+class Variant(object) : 
+    def __init__(self,name,acc,nt_start,endo_nt,dest_nt,align=False) : 
+        """
+        align should be "auto",True, or False
+        """
+        self.acc=acc
+        self.name=name
+        self.nt_start=nt_start
+        self.endo_nt=endo_nt
+        self.dest_nt=dest_nt
+        if align is True or (type(align) == str and align.lower() == "auto" and len(endo_nt) != len(dest_nt)) : 
+            self.alignment=_aligner.align(self.endo_nt,self.dest_nt)
+        self.vlen=max([len(endo_nt),len(dest_nt)])
+
+    def __str__(self) : 
+        return '\t'.join([self.acc,str(self.nt_start),self.name,self.endo_nt,self.dest_nt])
+
+    def __repr__(self) : 
+        return str(self) ; 
+
+    def __hash__(self) : 
+        return hash(self._udef())
+
+    @varcheck
+    def __eq__(self,other) :
+        return str(self.dest_nt) == str(other.dest_nt)
+
+    @varcheck
+    def __ge__(self,other) :
+        if self == other  or self > other : return True
+        return False
+
+    @varcheck
+    def __gt__(self,other) :
+        if len(self.dest_nt) > len(other.dest_nt) : return True
+        if len(self.dest_nt) < len(other.dest_nt) : return False
+        return self.dest_nt > other.dest_nt
+
+    @varcheck
+    def __lt__(self,other) :
+        if len(self.dest_nt) < len(other.dest_nt) : return True
+        if len(self.dest_nt) > len(other.dest_nt) : return False
+        return self.dest_nt > other.dest_nt
+
+    @varcheck
+    def __le__(self,other) :
+        if self == other  or self < other : return True
+        return False
+
+    @varcheck
+    def __ne__(self,other) :
+        return not (self == other)
+
+    def _udef(self) : 
+        return (self.acc,str(self.nt_start),self.endo_nt,self.dest_nt)
+
+    def toseries(self) : 
+        return pd.Series({ 'acc' : self.acc,
+                 'name' : self.name,
+                 'nt_start' : self.nt_start,
+                 'endo_nt' : self.endo_nt,
+                 'dest_nt' : self.dest_nt,
+                 'vlen' : self.vlen,
+                 })
+
+    def to_context(self,hs,winsize=220,nt_before=100,nt_max_after=120) : 
+        # previous values were (winsize=121,nt_before=60,nt_max_after=100)
+
+        start_in_hs=self.nt_start-nt_before-hs.ntindices[0]
+
+        precontext_start=start_in_hs
+        precontext_end=start_in_hs+nt_before
+        precontext=hs.ntseq[precontext_start:precontext_end]
+
+        postcontext_start_dest=start_in_hs+nt_before+len(self.dest_nt)
+        postcontext_start_endo=start_in_hs+nt_before+len(self.endo_nt)
+
+        postcontext_dest=hs.ntseq[postcontext_start_dest:postcontext_start_dest+nt_max_after]
+        postcontext_endo=hs.ntseq[postcontext_start_endo:postcontext_start_endo+nt_max_after]
+
+        return ((precontext+self.endo_nt+postcontext_endo)[:winsize]
+                ,(precontext+self.dest_nt+postcontext_dest)[:winsize])
+
+
+class HybridSequence(object) : 
+    
+    def __init__(self,name,acc,ntseq,exons,strand,startcoord=0,meta=None,debug=False) : 
+        
+        self.name=name
+        self.acc=acc
+        #self.iscoding=np.vectorize(self.iscoding)
+        
+        self.ntseq=ntseq
+        self.ntarray=np.array(list(ntseq))
+        self.exons=exons
+        self.strand=strand
+        self.debug=debug
+
+        startcoord=int(startcoord)
+
+        if self.debug : print(f"{self.name} : Did copyovers.") ; sys.stdout.flush()
+        
+        # something in here is causing a very big lag!
+        self.ntindices=np.arange(startcoord,startcoord+len(ntseq),1)
+        if self.debug : print(f"{self.name} : found ntindices.") ; sys.stdout.flush()
+        #self.exonmask=self.iscoding(self.ntindices)
+        self.exonmask=np.array([ (self.ntindices >= self.exons[x,0] ) & (self.ntindices <= self.exons[x,1] ) 
+                         for x in range(self.exons.shape[0]) ]).any(axis=0) 
+
+        if self.debug : print(f"{self.name} : mapped codingness.") ; sys.stdout.flush()
+        if self.strand == '+' :
+            self.cdindices=self.exonmask.cumsum()
+        else : 
+            self.cdindices=self.exonmask.sum()+1-self.exonmask.cumsum()
+
+        if self.debug : print(f"{self.name} : found cdindices.") ; sys.stdout.flush()
+
+        self.cdindices[~self.exonmask]=-1
+
+        if self.debug : print(f"{self.name} : Exon mask and coding indices.") ; sys.stdout.flush()
+        self.aaindices=((self.cdindices-1)//3)+1
+        if self.strand == '+' : 
+            self.cds=''.join(self.ntarray[self.cdindices>0])
+        else :
+            #self.cds=str(Seq(''.join(np.array(list(self.ntseq))[self.cdindices>0])).reverse_complement())
+            self.cds=str(Seq(''.join(self.ntarray[self.exonmask])).reverse_complement())
+            #self.cds=np.flip(self.ntseq[self.cdindices>0])
+
+        if self.debug : print(f"{self.name} : Amino acid and cDNA indices.") ; sys.stdout.flush()
+            
+        aaseq=''
+        maxcdsidx=self.cdindices.max()
+        i=0 ; 
+        cbox=''
+        while True :
+            if i >= len(self.cds) : 
+                break ;
+            thisnt=self.cds[i] ;
+            cbox += thisnt
+            
+            if len(cbox) == 3 :
+                thisaa=decodon_chart.get(cbox,'?')
+                aaseq += thisaa
+                cbox=''
+            i +=1
+        self.aaseq=aaseq
+        if self.debug : print(f"{self.name} : Translated.") ; sys.stdout.flush()
+
+        self.PAMs_sense=identify_PAMs_sense(self.ntseq)
+        self.PAMs_antisense=identify_PAMs_antisense(self.ntseq)
+        if self.debug : print(f"{self.name} : PAMs identified.") ; sys.stdout.flush()
+            
+    def gen_vc(self,name,nt_start,endo_nt,dest_nt) : 
+        # CHROM POS ID REF ALT
+        return Variant(name,self.acc,nt_start,endo_nt,dest_nt) ;
+
+    def gen_vcs_by_aa(self,mut_pos,dest_mut,window_radius=99) : 
+        """
+        instead of generating a primedesign-like input, do the following:
+            -generate all possible DNA sequences containing only the indicated AA mutations
+                ON BOTH STRANDS
+                -if so indicated, also generate same-sense mutations in in-frame codons
+                 at positions 1-3,5,6 #NOTE I don't think it actually does this.
+            -scan the original DNA sequences for PAM sites within PE constraints and propose
+                20-nt spacers
+            -for each spacer, generate extensions at all permitted RTT/PBS lengths
+            -for each pegRNA (spacer/ext combo), propose ngRNAs from spacer population on
+                opposite strand
+            -return a container of all constructs for assessement by deepSpCas9, your own classifier, etc.
+        """
+
+        # find mask site and nucleotides at that site
+        array_indices_at_site=np.argwhere(self.aaindices == mut_pos).ravel()
+        if self.debug: print(self.name,':',mut_pos,dest_mut,'spans',array_indices_at_site) ; sys.stdout.flush()
+        #mask_site=(self.aaindices == mut_pos)
+        ntis_at_site=self.ntindices[array_indices_at_site]
+        nts_at_mut_pos=self.ntarray[array_indices_at_site]
+
+        outputs=list()
+        exocodons=codon_chart[dest_mut]
+
+        if self.strand == '-' : 
+            endocodon=''.join(map(_complements.get,reversed(nts_at_mut_pos)))
+            proper_exocodons=[ qrc(ec) for ec in exocodons ]
+        else :
+            endocodon=''.join(nts_at_mut_pos)
+            proper_exocodons=exocodons
+            #array_indices_at_site=array_indices_at_site
+
+        if self.debug: print(self.name,':',mut_pos,dest_mut,'endocodon is',endocodon) ; sys.stdout.flush()
+        if self.debug: print(self.name,':',mut_pos,dest_mut,'proper endocodon is',''.join([ self.ntarray[nti] for nti in array_indices_at_site ]))
+        if self.debug: print(self.name,':',mut_pos,dest_mut,'exodons are',exocodons) ; sys.stdout.flush()
+        if self.debug: print(self.name,':',mut_pos,dest_mut,'proper exocodons are',proper_exocodons) ; sys.stdout.flush()
+        if self.debug: print(self.name,':',mut_pos,dest_mut,'following nt array indices',array_indices_at_site) ; sys.stdout.flush()
+
+        ntspan=slice(array_indices_at_site.min(),array_indices_at_site.max()+1)
+        for i,ec in enumerate(proper_exocodons) : 
+            if self.debug: print(self.name,':',mut_pos,dest_mut,'working on exocodon',i,ec,'<--',self.ntseq[ntspan]) ; sys.stdout.flush()
+
+            newnta=np.array(self.ntarray)
+            for saias,nt in zip(array_indices_at_site,ec) : 
+                newnta[saias]=nt   
+
+            if self.debug: print(self.name,':',mut_pos,dest_mut,'copied variant sequence and altered') ; sys.stdout.flush()
+
+            outputs.append(
+                Variant(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
+                        acc=self.acc,
+                        nt_start=ntis_at_site.min(),
+                        endo_nt=''.join(self.ntseq[ntspan]),
+                        dest_nt=''.join(newnta[ntspan]),
+                ))
+            if self.debug: print(self.name,':',mut_pos,dest_mut,'created variant') ; sys.stdout.flush()
+
+        return outputs
+                        
+    def simple_gen_vcs_by_aa(self,mut_pos,dest_mut,window_radius=99) : 
+        """
+        instead of generating a primedesign-like input, do the following:
+            -generate all possible DNA sequences containing only the indicated AA mutations
+                ON BOTH STRANDS
+                -if so indicated, also generate same-sense mutations in in-frame codons
+                 at positions 1-3,5,6
+            -scan the original DNA sequences for PAM sites within PE constraints and propose
+                20-nt spacers
+            -for each spacer, generate extensions at all permitted RTT/PBS lengths
+            -for each pegRNA (spacer/ext combo), propose ngRNAs from spacer population on
+                opposite strand
+            -return a container of all constructs for assessement by deepSpCas9, your own classifier, etc.
+
+            This (legacy) version of the function does not account for the possibility of codons straddling splice sites
+        """
+
+        # find mask site and nucleotides at that site
+        mask_site=(self.aaindices == mut_pos)
+        ntis_at_site=self.ntindices[mask_site]
+
+
+        exocodons=codon_chart[dest_mut]
+        nts_at_mut_pos=self.ntarray[mask_site]
+
+        outputs=list()
+
+        if self.strand == '-' : 
+            endocodon=''.join(map(_complements.get,reversed(nts_at_mut_pos)))
+            for i,ec in enumerate(exocodons) : 
+                outputs.append(
+                    self.gen_vc(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
+                                nt_start=ntis_at_site.min(),
+                                endo_nt=qrc(endocodon),
+                                dest_nt=qrc(ec))
+                )
+        else :
+            endocodon=''.join(nts_at_mut_pos)
+            for i,ec in enumerate(exocodons) : 
+                outputs.append(
+                    self.gen_vc(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
+                                nt_start=ntis_at_site.min(),
+                                endo_nt=endocodon,
+                                dest_nt=ec)
+                )
+
+        return outputs
+
+    def apply_variant(self,variant) : 
+
+        thisntstart=self.ntindices.min()
+
+        new_ntseq_pre           =self.ntseq[:variant.nt_start-thisntstart]
+        new_ntseq_post          =self.ntseq[variant.nt_start+len(variant.endo_nt)-thisntstart:]
+        new_ntseq               =new_ntseq_pre+variant.dest_nt+new_ntseq_post
+        egreater                =self.exons > variant.nt_start
+        new_exons               =np.array(self.exons)
+        new_exons[egreater]     +=(len(variant.endo_nt)-len(variant.dest_nt))
+
+        if variant.name.startswith(self.name) : 
+            outname=variant.name
+        else : 
+            outname=self.name+'_'+variant.name
+
+        alt_hs=HybridSequence(outname,self.acc,new_ntseq,new_exons,self.strand,self.ntindices.min())
+
+        return alt_hs
+
+    def pams_for_variant(self,variant,max_dist=100) : 
+        """returns a tuple where the first item is the nucleotide number and the second is '+' or '-' to indicate the strand
+            if the variant is on the top strand, the index is the first nucleotide of the PAM; 
+            if it is on the bottom strand, the index is the last nucleotide of the PAM (from the top-strand reference).
+            In other words, for a standard NGG pam, the 'N' is always pointed to as the index.
+        """
+
+        outpams=list()
+
+        for x,c in enumerate(variant.endo_nt) : 
+            offset=x
+            if x >= len(variant.dest_nt) or variant.endo_nt[x] != variant.dest_nt[x] : 
+                break
+
+        for pam in self.PAMs_sense : 
+            pamat=self.ntindices[pam]
+            if ( pamat - 3 <= variant.nt_start+offset) and np.abs(variant.nt_start+offset - pamat) < max_dist : 
+                outpams.append((pam,'+'))
+
+        for pam in self.PAMs_antisense : 
+            pamat=self.ntindices[pam]
+            if ( pamat + 3 >= variant.nt_start+offset) and np.abs(variant.nt_start+offset - pamat) < max_dist : 
+                outpams.append((pam,'-'))
+        return outpams
+
+    def permute(self,variant,pam,pam_strand,nsublimit=3,allow4=False,sub_win_limit=30) : 
+        """ Design alternative variants based on near-PAM permutations guided by Li's rules"""
+        #raise ValueError("Variant.permute on hold.")
+        # alternative hybrid sequence
+        alt_hs=self.apply_variant(variant) ; 
+
+        # set apart identical regions
+        endo_end=variant.nt_start+len(variant.endo_nt)
+        either_start=variant.nt_start
+        dest_end=variant.nt_start+len(variant.dest_nt)
+                #viz if start is 0 and the dest_nt length is 6, this is 6
+                # and works as the upper bound of non-inclusive intervals
+
+        dlen=len(variant.dest_nt)-len(variant.endo_nt)
+
+        left_same=alt_hs.ntindices[ alt_hs.ntindices < either_start ]
+        right_same=alt_hs.ntindices[ alt_hs.ntindices >= dest_end ]
+
+        # align the two sequences
+        ga=_aligner.align(variant.endo_nt,variant.dest_nt) ;
+
+        # convert cigar string describing indels
+        # to mask of dest seq (describing insertions only)
+        protommmask=_cigar2mask(ga.cigar)
+
+        # refine mask to also label substitutions as False
+        protoaln_ref=list()
+        x=0
+        for pmc in protommmask :
+            if pmc : 
+                protoaln_ref += variant.endo_nt[x]
+                x += 1 ;
+            else : 
+                protoaln_ref += '-'
+        aln_ref=np.array(protoaln_ref)
+        mmmask_narrow=(aln_ref != np.array(list(variant.dest_nt)))
+
+        mmmask=np.concatenate([
+                np.array([False]*len(left_same)),
+                mmmask_narrow,
+                np.array([False]*len(right_same))])
+
+        #proto_nt_context_dest=alt_hs.ntseq[pam-10:pam+10]
+        if pam_strand == '+' : 
+            if allow4 : 
+                permutables=np.array([pam-3,pam-2,pam-1,pam,pam+1,pam+2] )
+            else : 
+                permutables=np.array([pam-3,pam-2,pam-1,pam+1,pam+2] )
+
+        elif pam_strand == '-' : 
+            if allow4 : 
+                permutables=np.array([pam-2,pam-1,pam+1,pam,pam+2,pam+3])
+            else : 
+                permutables=np.array([pam-2,pam-1,pam+1,pam+2,pam+3])
+
+        else : 
+            raise ValueError("Strand must be '+' or '-', received "+strand)
+
+        sindices=np.indices(mmmask.shape)[0]
+        if not any(mmmask) : 
+            sindexmin=permutables.min()
+            sindexmax=permutables.max()
+        else : 
+            sindexmin=sindices[mmmask].min()
+            sindexmax=sindices[mmmask].max()
+
+        context_min=min([sindexmin,permutables.min()])
+        context_max=max([sindexmax,permutables.max()])
+        #cdcontext=alt_hs.cdindices[context_min:context_max+1]
+        context_mask    =np.arange(context_min,context_max+1)
+        frame=(alt_hs.cdindices-1) % 3
+
+        sublist=list()
+
+        #these are indices of alt_hs.ntseq,.cdindices, etc
+        for ctxti in context_mask :
+            i_in_ctxt=ctxti-context_min
+            if alt_hs.cdindices[ctxti] == -1 :
+                #sublist.append(['A','C','T','G']) ; 
+                # the original intent of this block was to freely allow
+                # permutation in noncoding regions
+                # tbh this is probably a bad idea because the splice sites care
+                # very much about the nucleotide context on either side
+                sublist.append(self.ntseq[ctxti])
+            else : 
+                thisaai=alt_hs.aaindices[ctxti]
+                thisaa=alt_hs.aaseq[thisaai-1]
+                thisframe=frame[ctxti]
+                if alt_hs.strand == '+' : 
+                    valid_nts={ c[ thisframe] for c in codon_chart[thisaa] }
+                elif alt_hs.strand == '-'  : 
+                    valid_nts={ qrc(c[thisframe]) for c in codon_chart[thisaa] }
+                sublist.append(valid_nts)
+
+
+        ctxt_mm_mask    =mmmask[context_mask]
+        permutable_mask =np.isin(context_mask,permutables)
+        base_dest_nta    =alt_hs.ntarray[context_mask]
+        base_endo_nta   =self.ntarray[context_mask]
+
+        if np.prod(np.array([ len(rp) for rp in sublist ],dtype=np.float64))>5e4 : 
+            if len(sublist) > sub_win_limit : 
+                #print('WARNING: in permuting variant',variant,'on',self.name,
+                #    'a prohibitively long substitution window of length',
+                #    len(sublist),'was generated. No variants will be returned for this PAM.')
+                #print('WARNING: overlong sub window for',variant.name,file=sys.stderr)
+                return list()
+            rpbase={ 
+                tuple([ np.random.choice(list(rp)+[base_dest_nta[x]]*(len(sublist)*len(rp))) for x,rp in enumerate(sublist) ])
+                for x in range(200) }
+            raw_permutations=np.array([ np.array(rp) for rp in rpbase ])
+        else : 
+            raw_permutations=np.array([list(''.join(p)) for p in product(*sublist)])
+
+        ispermissible=((raw_permutations==base_dest_nta)|(permutable_mask&~ctxt_mm_mask))
+        # a nucleotide at a site is permissible if it is matched *OR* if 
+        # it is permutable and NOT part of the intended mismatch
+
+        if nsublimit > 0 :
+            base_mismatches=ctxt_mm_mask.sum()
+            valids= ispermissible.all(axis=1) & (~(raw_permutations==base_endo_nta).sum(axis=1)<=nsublimit)
+        else : 
+            valids=ispermissible.all(axis=1)
+
+        # the new "variants" should encompass the original variant as well as PAM permutations
+        hsstart=alt_hs.ntindices.min()
+        permuted_variant_bound_min  =   min([context_min,either_start-hsstart])
+        permuted_variant_bound_max  =   max([context_max,dest_end-hsstart])
+        endo_max=permuted_variant_bound_max-dlen
+
+        endo_guts=self.ntseq[permuted_variant_bound_min:endo_max+1]
+
+        n_exported_variants=0
+        outvariants=list()
+        for valid in np.argwhere(valids).ravel() : 
+            context_ins=''.join(raw_permutations[valid])
+            whole_seq=alt_hs.ntseq[:context_min]+context_ins+alt_hs.ntseq[context_max+1:]
+            variant_guts=whole_seq[permuted_variant_bound_min:permuted_variant_bound_max+1]
+
+            outvariants.append(Variant(
+                            name=variant.name+'p'+pam_strand+str(pam)+'v'+str(n_exported_variants),
+                            acc=variant.acc,
+                            nt_start=alt_hs.ntindices[permuted_variant_bound_min],
+                            endo_nt=endo_guts,
+                            dest_nt=variant_guts
+                            ))
+            n_exported_variants += 1
+
+        return outvariants
+
+import re
+
+def identify_PAMs_sense(seqstr): 
+    pams=list()
+    x=1
+    while x != -1 :
+        x=seqstr.find('GG',x)
+        if x == -1 : break 
+        pams.append(x-1)
+        x+=1
+    return pams
+
+def identify_PAMs_antisense(seqstr): 
+    pams=list()
+    x=0
+    while x != -1 : 
+        x=seqstr.find('CC',x)
+        if (x == -1) or x >= len(seqstr)-2 : break 
+        pams.append(x+2)
+        x+=1
+    return pams
+
+   #def identify_PAMs_sense(seqstr) :
+   #    """ returns 'N' of the 'NGG' PAM """
+
+   #    i=0
+   #    pams=list()
+   #    while i < len(seqstr)-3 : 
+   #        if seqstr[i+1:i+3] == 'GG' :
+   #            pams.append(i)
+   #        i +=1
+
+   #    #pams=[ m.start() for m in re.finditer('.GG',seqstr) ]
+   #    return pams
+
+   #def identify_PAMs_antisense(seqstr) :
+   #    """ return 'N' of the 'NGG' PAM counting along the reverse complement""" 
+
+   #    i=2
+   #    pams=list()
+   #    while i < len(seqstr) : 
+   #        if seqstr[i-2:i] == 'CC' :
+   #            pams.append(i)
+   #        i +=1
+   #    return pams
+
+def _vc_minimal(vc) :
+    return tuple([vc.acc,vc.nt_start,vc.endo_nt,vc.dest_nt])
+
+def full_vc_clean(vc_container) : 
+    return clean_duplicate_vcs([ fix_vc(vc) for vc in vc_container if vc.endo_nt != vc.dest_nt ])
+
+def clean_duplicate_vcs(vc_container) : 
+    vcd={ _vc_minimal(vc) : vc for vc in reversed(list(vc_container)) }
+    return sorted(list(vcd.values()))
+
+def fix_vc(variant) : 
+    same_at_start=0
+    same_at_end=0
+    for x,v in enumerate(variant.endo_nt) :
+        if variant.dest_nt[x] == v :
+            same_at_start += 1 ; 
+        else : 
+            break; 
+
+    for x,v in enumerate(reversed(variant.endo_nt)) :
+        if variant.dest_nt[len(variant.dest_nt)-x-1] == v :
+            same_at_end += 1 ; 
+        else : 
+            break; 
+
+    return Variant(variant.name,
+                  variant.acc,
+                  variant.nt_start+same_at_start,
+                  variant.endo_nt[same_at_start:len(variant.endo_nt)-same_at_end],
+                  variant.dest_nt[same_at_start:len(variant.dest_nt)-same_at_end])
+                  
+
+sr=lambda x: ''.join(list(reversed(x)))
+sj=lambda l : ''.join(l)
+s4j=lambda l : '   '.join(l)
+nsj=lambda n,s : ''.join([s]*n)
+an=lambda n,s : np.array([s]*n)
+qc=lambda s : sj([ _complements.get(c) for c in s])
+
+def vcf_to_primedesign(hs,variant,min_padding=100) : 
+
+    to_prepend_mask=(hs.ntindices >= (variant.nt_start-min_padding)) & (hs.ntindices < variant.nt_start)
+    to_append_mask =(hs.ntindices >= (variant.nt_start+len(variant.endo_nt))) & (hs.ntindices <= (variant.nt_start+len(variant.endo_nt)+min_padding))
+
+    to_prepend=''.join(hs.ntarray[to_prepend_mask])
+    to_append=''.join(hs.ntarray[to_append_mask])
+
+    return ''.join([
+            to_prepend,
+            '(',
+            variant.endo_nt,
+            '/',
+            variant.dest_nt,
+            ')',
+            to_append])
+
+
+def map_peg_to_hybridseq(hs,pam,rtt,pbs,padding=40,output_to=sys.stdout,sg_pbs_search_range=50,debug=False) : 
+    # assume that RTT and PBS match the sense that they appear on the pegRNA
+
+    Where,sgstrand=pam
+    cwhere=padding
+
+    if sgstrand == '+' : 
+        window=slice(Where-padding,Where+padding)
+        ctxt=hs.ntseq[window]
+    else : 
+        window=slice(Where-padding+1,Where+padding+1)
+        ctxt=qrc(hs.ntseq[window])
+
+    sg=ctxt[cwhere-20:cwhere]
+
+    left_sg_padding=' '*(cwhere-len(sg))
+    right_sg_padding=' '*(padding)
+
+    ext3=sj(list(reversed(pbs)))+sj(list(reversed(rtt.lower())))
+    #ext3=sj(list(reversed(qrc(pbs))))+sj(list(reversed(qrc(rtt)))).lower()
+    #ext3=sj(list(reversed(pbs)))+sj(list(reversed(rtt))).lower()
+    #if sgstrand == '+' : 
+        #left_ext3_padding=' '*(cwhere-len(pbs)-3)
+    #else : 
+        #left_ext3_padding=' '*(cwhere-len(pbs)-4)
+    left_ext3_padding=' '*(cwhere-len(pbs)-3)
+    right_ext3_padding=' '*(padding-len(rtt)+3)
+
+
+    if sgstrand == '+' : 
+        aas=np.array([ hs.aaseq[x-1] if x > 0 else ' ' for x in hs.aaindices[window] ])
+        cdis=hs.cdindices[window]
+    else :
+        aas=np.array(list(reversed([ hs.aaseq[x-1] if x > 0 else ' ' for x in hs.aaindices[window] ])))
+        cdis=np.array(list(reversed(hs.cdindices[window])))
+
+    frames=np.where(cdis>0,(cdis-1)%3,an(len(cdis),' '))
+    if hs.strand == sgstrand: 
+        tr=np.where(frames=='0',aas,np.where(cdis>0,an(len(aas),'→'),an(len(aas),' ')))
+    else : 
+        tr=np.where(frames=='0',aas,np.where(cdis>0,an(len(aas),'←'),an(len(aas),' ')))
+
+    bottomstrand=sj(list(reversed(qrc(ctxt))))
+
+    fs=''
+    looks_good=True
+
+    aext3=sj([left_ext3_padding,ext3,right_ext3_padding])
+
+
+    for x,c in enumerate(aext3) : 
+        if c == ' ' or x >= len(bottomstrand)  :
+            fs +=' '
+            continue
+        if x == cwhere -4 :
+            fs += '>' ;
+            continue
+        if x == cwhere - 3 and c.upper()==bottomstrand[x].upper() : 
+            fs += '<' ;
+            continue
+        if x == cwhere - 3 and c.upper()!=bottomstrand[x].upper() : 
+            fs += '⊀' ;
+            continue
+        if x < cwhere -4 and c.upper()!=bottomstrand[x].upper() :
+            fs += '!' ;
+            looks_good=False
+            continue
+        if x > cwhere - 3 and c.upper()!=bottomstrand[x].upper() :
+            fs += '|' ;
+            continue
+        fs+=' '
+        
+
+    e3strand={ '+' : '-' ,'-':'+'}.get(sgstrand)
+        
+    print('spacer  ',sj([left_sg_padding,sg,right_sg_padding]),file=output_to)
+    print(sgstrand+'       ',ctxt,file=output_to)
+    print('trans.  ',sj(tr),file=output_to)
+    print(e3strand+'       ',''.join(list(reversed(qrc(ctxt)))),file=output_to)
+    print("3' ext. ",aext3,file=output_to)
+    print('feats.  ',sj(fs),file=output_to)
+    # am messing something up above
+
+    return looks_good
+
+    
+#   def map_peg_to_hybridseq(hs,pam,rtt,pbs,min_padding=30,output_to=sys.stdout,sg_pbs_search_range=50,debug=False) : 
+
+#       min_padding=30
+#       Where,sgstrand=pam
+#       # "Where" corresponds to the index of the N in the PAM
+#       # this step is very computationally expensive for large ORFs
+
+#       if sgstrand == '+' : 
+#           #ctxt=hs.ntseq[Where-40:Where]
+#           sg=hs.ntseq[Where-20:Where]
+#           wherepbs=hs.ntseq.find(qrc(pbs),Where-sg_pbs_search_range)
+#       else: 
+#           #ctxt=ppp.qrc(hs.ntseq[Where-40:Where])
+#           sg=qrc(hs.ntseq[Where+1:Where+21])
+#           wherepbs=len(hs.ntseq)-hs.ntseq.find(qrc(pbs),len(hs.ntseq)-Where-sg_pbs_search_range)-len(pbs)
+#           #wherepbs=len(hs.ntseq)-hs.ntseq.find(pbs,len(hs.ntseq)-Where-sg_pbs_search_range)-len(pbs)
+
+#       # left bound index
+#       lbi=Where-max([len(rtt),min_padding])
+#       rbi=max([len(pbs),min_padding])+Where
+#       lbs=str(lbi)
+#       rbs=str(rbi)
+#       window=slice(lbi,rbi+1)
+#       sgshift=20
+
+#       # this is now only properly working for positive-strand
+#       sp_a=np.array([ c for c in nsj(Where-sgshift,' ')+sg+nsj(len(hs.ntseq)-Where,' ')])
+#       #sp_a=np.array([ c for c in nsj(Where+sgshift,' ')+sg+nsj(len(hs.ntseq)-Where,' ')])
+#       if sgstrand == '+' : 
+#           aas=np.array([ hs.aaseq[x-1] if x > 0 else ' ' for x in hs.aaindices ])
+#           cdis=hs.cdindices
+#       else :
+#           aas=np.array(list(reversed([ hs.aaseq[x-1] if x > 0 else ' ' for x in hs.aaindices ])))
+#           cdis=np.array(list(reversed(hs.cdindices)))
+
+#       frames=np.where(cdis>0,(cdis-1)%3,an(len(hs.cdindices),' '))
+
+#       fs=np.cast['str'](frames)
+#       if hs.strand == sgstrand: 
+#           tr=np.where(frames=='0',aas,np.where(cdis>0,an(len(aas),'→'),an(len(aas),' ')))
+#       else : 
+#           tr=np.where(frames=='0',aas,np.where(cdis>0,an(len(aas),'←'),an(len(aas),' ')))
+#           
+#       e3s=nsj(wherepbs,' ')+sr(pbs.upper())+sr(rtt.lower())+nsj(len(hs.ntseq)-len(pbs)-len(rtt)-wherepbs,' ')
+#       #e3s=sr(nsj(wherepbs-len(rtt),' ')+rtt.lower()+pbs.upper()+nsj(len(hs.ntseq)-len(pbs)-wherepbs,' '))
+#       e3a=np.array([ x for x in e3s])
+
+#       if sgstrand == '+' :
+#           topstrand=hs.ntseq
+#           bottomstrand=qc(hs.ntseq)
+#       else : 
+#           topstrand=qrc(hs.ntseq)
+#           bottomstrand=sr(hs.ntseq)
+
+#       fs=''
+#       looks_good=True
+#       for x,c in enumerate(e3a) : 
+#           if c == ' ' or x >= len(bottomstrand)  :
+#               fs +=' '
+#               continue
+#           if x == Where -4 :
+#               fs += '>' ;
+#               continue
+#           if x == Where - 3 and c.upper()==bottomstrand[x].upper() : 
+#               fs += '<' ;
+#               continue
+#           if x == Where - 3 and c.upper()!=bottomstrand[x].upper() : 
+#               fs += '⊀' ;
+#               continue
+#           if x < Where -4 and c.upper()!=bottomstrand[x].upper() :
+#               fs += '!' ;
+#               looks_good=False
+#               continue
+#           # RESUME-- CXCR4 is throwing something here
+#           if x > Where - 3 and c.upper()!=bottomstrand[x].upper() :
+#               fs += '|' ;
+#               continue
+#           fs+=' '
+#           
+
+#       e3strand={ '+' : '-' ,'-':'+'}.get(sgstrand)
+#           
+#       print('spacer  ',sj(sp_a[window]),file=output_to)
+#       print(sgstrand+'       ',sj(topstrand[window]),file=output_to)
+#       print('trans.  ',sj(tr[window]),file=output_to)
+#       print(e3strand+'       ',sj(bottomstrand[window]),file=output_to)
+#       print("3' ext. ",sj(e3s[window]),file=output_to)
+#       print('feats.  ',sj(fs[window]),file=output_to)
+
+#       return looks_good
+
+################################################################################
+################################################################################
+################################################################################
+################################################################################
+
+
+
+def _map_peg_to_hybridseq(hs,sg,rtt,pbs,min_padding=30,output_to=sys.stdout,sg_pbs_search_range=50,pam_hint=0) : 
+
+    min_padding=30
+    sgstrand='+'
+    # this step is very computationally expensive for large ORFs
+    Where=hs.ntseq.find(sg[-20:],pam_hint)+20
+    sindices=np.indices(hs.ntarray.shape)[0]
+    sgshift=-20
+    #Where is the pam-side of the spacer
+    if Where < 20 : 
+        Where=len(hs.ntseq)-hs.ntseq.find(spkku.qrc(sg[-20:]))
+        # you are going to be spacing relative to the reverse complement of the top strand
+        sgshift=-20
+        sgstrand='-'
+        wherepbs=len(hs.ntseq)-hs.ntseq.find(pbs,len(hs.ntseq)-Where-sg_pbs_search_range)-len(pbs)
+    else :
+        #wherepbs is the 3' end of the pbs
+        wherepbs=hs.ntseq.find(qrc(pbs),Where-sg_pbs_search_range)
+    if Where < 0 : 
+        print('Cannot find spacer',sg)
+
+    lbi=Where-max([len(rtt),min_padding])
+    rbi=max([len(pbs),min_padding])+Where
+    lbs=str(lbi)
+    rbs=str(rbi)
+    window=slice(lbi,rbi+1)
+
+    sp_a=np.array([ c for c in nsj(Where+sgshift,' ')+sg+nsj(len(hs.ntseq)-Where,' ')])
+    if sgstrand == '+' : 
+        aas=np.array([ hs.aaseq[x-1] if x > 0 else ' ' for x in hs.aaindices ])
+        cdis=hs.cdindices
+    else :
+        aas=np.array(list(reversed([ hs.aaseq[x-1] if x > 0 else ' ' for x in hs.aaindices ])))
+        cdis=np.array(list(reversed(hs.cdindices)))
+
+    frames=np.where(cdis>0,(cdis-1)%3,an(len(hs.cdindices),' '))
+
+    fs=np.asarray(frames,dtype=str)
+    if hs.strand == sgstrand: 
+        tr=np.where(frames=='0',aas,np.where(cdis>0,an(len(aas),'→'),an(len(aas),' ')))
+    else : 
+        tr=np.where(frames=='0',aas,np.where(cdis>0,an(len(aas),'←'),an(len(aas),' ')))
+        
+    e3s=nsj(wherepbs,' ')+sr(pbs.upper())+sr(rtt.lower())+nsj(len(hs.ntseq)-len(pbs)-len(rtt)-wherepbs,' ')
+    #e3s=sr(nsj(wherepbs-len(rtt),' ')+rtt.lower()+pbs.upper()+nsj(len(hs.ntseq)-len(pbs)-wherepbs,' '))
+    e3a=np.array([ x for x in e3s])
+
+    if sgstrand == '+' :
+        topstrand=hs.ntseq
+        bottomstrand=qc(hs.ntseq)
+    else : 
+        topstrand=qrc(hs.ntseq)
+        bottomstrand=sr(hs.ntseq)
+
+    fs=''
+    looks_good=True
+    for x,c in enumerate(e3a) : 
+        if c == ' ' or x >= len(bottomstrand)  :
+            fs +=' '
+            continue
+        if x == Where -4 :
+            fs += '>' ;
+            continue
+        if x == Where - 3 and c.upper()==bottomstrand[x].upper() : 
+            fs += '<' ;
+            continue
+        if x == Where - 3 and c.upper()!=bottomstrand[x].upper() : 
+            fs += '⊀' ;
+            continue
+        if x < Where -4 and c.upper()!=bottomstrand[x].upper() :
+            fs += '!' ;
+            looks_good=False
+            continue
+        # RESUME-- CXCR4 is throwing something here
+        if x > Where - 3 and c.upper()!=bottomstrand[x].upper() :
+            fs += '|' ;
+            continue
+        fs+=' '
+        
+
+    e3strand={ '+' : '-' ,'-':'+'}.get(sgstrand)
+        
+    print('spacer  ',sj(sp_a[window]),file=output_to)
+    print(sgstrand+'       ',sj(topstrand[window]),file=output_to)
+    print('trans.  ',sj(tr[window]),file=output_to)
+    print(e3strand+'       ',sj(bottomstrand[window]),file=output_to)
+    print("3' ext. ",sj(e3s[window]),file=output_to)
+    print('feats.  ',sj(fs[window]),file=output_to)
+
+    return looks_good
+
