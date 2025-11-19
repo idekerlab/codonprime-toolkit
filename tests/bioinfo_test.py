@@ -1,6 +1,6 @@
 import warnings
 import unittest
-import pypegpermuter as ppp
+from codonprime import pypegpermuter as ppp
 import numpy as np
 import os
 import time
@@ -27,46 +27,43 @@ class TestRemote(unittest.TestCase) :
     def test_0_remote_symbol(self) : 
         ctxt=ppp.get_single_remote('KRAS',12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_0_remote_geneid(self) : 
         ctxt=ppp.get_single_remote(3845,12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_0_remote_xscript(self) :
         ctxt=ppp.get_single_remote('NM_004985',12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_1_remote_cosmic(self) : 
         ctxt=ppp.get_from_cosmic('COSV55497419')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_1_remote_clinvar_long(self) :
         ctxt=ppp.get_from_clinvar('NM_000410.4(HFE):c.845G>A (p.Cys282Tyr)')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_1_remote_clinvar_int(self) :
         ctxt=ppp.get_from_clinvar(9)
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_1_remote_clinvar_acc(self) : 
         ctxt=ppp.get_from_clinvar('VCV000000009.137')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
-
-
-
+        self.assertEqual(len(ctxt[0]),3)
 
 class TestLocal(unittest.TestCase) : 
     
@@ -82,25 +79,31 @@ class TestLocal(unittest.TestCase) :
     def test_1_local_symbol(self) : 
         ctxt=ppp.get_single_local('KRAS',12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_1_local_geneid(self) : 
         ctxt=ppp.get_single_local(3845,12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_1_local_xscript(self) :
         ctxt=ppp.get_single_local('NM_004985',12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),4)
+        self.assertEqual(len(ctxt[0]),y)
 
     @time_func
     def test_2_tabular(self) : 
-        ctxts=ppp.get_multiple_local('demo.txt')
+        ctxts=ppp.get_multiple_local('../data/demo.txt')
         self.assertGreater(len(ctxts),0)
-        self.assertEqual(len(ctxts[0]),4)
+        self.assertEqual(len(ctxts[0]),3)
+
+    @time_func
+    def test_3_sf(self) : 
+        ctxts=ppp.get_multiple_local('../data/demo_braf.txt')
+        df=pd.DataFrame([ c[-1] for c in ctxts ])
+        self.assertGreater(df.design_type.eq('Strict').sum(),df.shape[0]//2)
 
 if __name__ == '__main__' : 
     unittest.main(verbosity=2,failfast=True,catchbreak=True)

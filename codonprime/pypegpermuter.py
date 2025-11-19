@@ -400,7 +400,9 @@ def core_context_generation(res_number,dest_aa,hs,reference=None,nt_original="",
         for p in pl :
             varstack |= set(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,realhs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT))))
 
-    return [ (*v.to_context(realhs),reference,'Flex/Strict') for v in sorted(varstack) ]
+    is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
+
+    return [ (*v.to_context(realhs),v.to_dict() | { 'design_type' : 'Flex' if is_flex(v) else 'Strict', 'reference' : reference }) for v in sorted(varstack) ]
 
 def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
 
@@ -532,7 +534,7 @@ def get_multiple_local(file,blastdb_path=DEFAULT_BLASTDB_PATH) :
     uacc=np.unique(df.identifier.values)
 
     if len(uacc) == 1 : 
-        necessaries=[ get_necessaries_from_acc_single(uacc[0],padding=100), ]
+        necessaries=[ get_necessaries_from_acc_single(uacc[0]), ]
     else: 
         procs=len(os.sched_getaffinity(0))
         with mp.Pool(processes=procs) as p : 
@@ -679,14 +681,17 @@ class Variant(object) :
     def _udef(self) : 
         return (self.acc,str(self.nt_start),self.endo_nt,self.dest_nt)
 
-    def toseries(self) : 
-        return pd.Series({ 'acc' : self.acc,
+    def to_dict(self) : 
+        return { 'acc' : self.acc,
                  'name' : self.name,
                  'nt_start' : self.nt_start,
                  'endo_nt' : self.endo_nt,
                  'dest_nt' : self.dest_nt,
                  'vlen' : self.vlen,
-                 })
+                 }
+
+    def to_series(self) : 
+        return pd.Series(self.to_dict())
 
     def to_context(self,hs,winsize=220,nt_before=100,nt_max_after=120) : 
         # previous values were (winsize=121,nt_before=60,nt_max_after=100)
