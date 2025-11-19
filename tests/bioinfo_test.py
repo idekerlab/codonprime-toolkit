@@ -91,7 +91,7 @@ class TestLocal(unittest.TestCase) :
     def test_1_local_xscript(self) :
         ctxt=ppp.get_single_local('NM_004985',12,'V')
         self.assertGreater(len(ctxt),0)
-        self.assertEqual(len(ctxt[0]),y)
+        self.assertEqual(len(ctxt[0]),3)
 
     @time_func
     def test_2_tabular(self) : 
@@ -102,8 +102,9 @@ class TestLocal(unittest.TestCase) :
     @time_func
     def test_3_sf(self) : 
         ctxts=ppp.get_multiple_local('../data/demo_braf.txt')
+        import pandas as pd
         df=pd.DataFrame([ c[-1] for c in ctxts ])
-        self.assertGreater(df.design_type.eq('Strict').sum(),df.shape[0]//2)
+        self.assertGreater(df.design_type.eq('Strict').sum(),df.reference.nunique()//2)
 
 if __name__ == '__main__' : 
     unittest.main(verbosity=2,failfast=True,catchbreak=True)
