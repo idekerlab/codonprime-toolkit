@@ -21,6 +21,10 @@ def time_func(func):
         return result
     return wrapper
 
+print(__file__)
+
+DATA=os.sep.join(__file__.split(os.sep)[:-2]+['data'])
+
 class TestRemote(unittest.TestCase) : 
 
     @time_func
@@ -69,11 +73,11 @@ class TestLocal(unittest.TestCase) :
     
     @time_func
     def test_0_hg38(self) : 
-        self.assertIn('hg38.ndb',os.listdir('../data/blastdb'))
+        self.assertIn('hg38.ndb',os.listdir(DATA+'/blastdb'))
 
     @time_func
     def test_0_csvs(self) : 
-        self.assertIn('cds.feather',os.listdir('../data'))
+        self.assertIn('cds.feather',os.listdir(DATA))
 
     @time_func
     def test_1_local_symbol(self) : 
@@ -95,13 +99,13 @@ class TestLocal(unittest.TestCase) :
 
     @time_func
     def test_2_tabular(self) : 
-        ctxts=ppp.get_multiple_local('../data/demo.txt')
+        ctxts=ppp.get_multiple_local(os.path.join(DATA,'demo.txt'))
         self.assertGreater(len(ctxts),0)
         self.assertEqual(len(ctxts[0]),3)
 
     @time_func
     def test_3_sf(self) : 
-        ctxts=ppp.get_multiple_local('../data/demo_braf.txt')
+        ctxts=ppp.get_multiple_local(os.path.join(DATA,'demo_braf.txt'))
         import pandas as pd
         df=pd.DataFrame([ c[-1] for c in ctxts ])
         self.assertGreater(df.design_type.eq('Strict').sum(),df.reference.nunique()//2)
