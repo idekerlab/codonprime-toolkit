@@ -125,12 +125,12 @@ def qconcat(iqk) :
 
 
 with mp.Pool(processes=len(os.sched_getaffinity(0))) as p : 
+
+    print('Organizing ...')
     #cts=[ x for x in tqdm(p.imap_unordered(shabti,csv_reader),total=total_chunks) ]
     #cts=[ x for x in tqdm(p.imap_unordered(shabti,dbg_gen(100)),total=100) ]
     cts=tqdm(p.imap_unordered(shabti,csv_reader),total=total_chunks)
     #cts=tqdm(p.imap_unordered(shabti,dbg_gen(100)),total=100)
-
-    print('Organizing ...')
 
     dares={ k : p.apply_async(qconcat,[k,]) for k in FEATURE_TYPES }
     for t in cts : 
