@@ -27,6 +27,7 @@ with open('README.rst') as readme_file:
 with open('HISTORY.rst') as history_file:
     history = history_file.read()
 
+# packages we need here, ideally without version
 requirements = ['requests',
                 'biopython',
                 'pandas',
@@ -35,7 +36,7 @@ requirements = ['requests',
                 'lxml',
                 'pyyaml']
 
-setup_requirements = [ ]
+setup_requirements = [ ] # not used
 
 setup(
     author=author,
@@ -45,10 +46,10 @@ setup(
         'Intended Audience :: Developers',
         'License :: OSI Approved :: Apache Software License',
         'Natural Language :: English',
-        'Programming Language :: Python :: 3.8',
-        'Programming Language :: Python :: 3.9',
+        #'Programming Language :: Python :: 3.8',
+        #'Programming Language :: Python :: 3.9',
         'Programming Language :: Python :: 3.10',
-        'Programming Language :: Python :: 3.11'
+        #'Programming Language :: Python :: 3.11'
     ],
     description=desc,
     install_requires=requirements,
@@ -60,7 +61,7 @@ setup(
     name='codonprime',
     packages=find_packages(include=['codonprime']),
     package_dir={'codonprime': 'codonprime'},
-    scripts=[ 'codonprime/codonprime-cli.py'],
+    scripts=[ 'codonprime/codonprime-cli.py'], # where is the command-line script ?
     setup_requires=setup_requirements,
 
     url=repo_url,
