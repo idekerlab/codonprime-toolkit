@@ -207,7 +207,7 @@ def gene_to_mane_remote(gene_identifier) :
 
 
 def _versionless(acc) :
-    if type(acc) != str : return acc
+    if type(acc) in {int,float} : return acc
     if '.' in acc : 
         return '.'.join(acc.split('.')[:-1])
     return acc
@@ -276,15 +276,17 @@ def extract_necessaries_from_rsg_record(rsg,acc) :
     for featdict in featlist  : 
         if featdict.get('GBFeature_key','') == 'CDS' : 
             for q in featdict.get('GBFeature_quals',list()) : 
-                if _versionless(q.get('GBQualifier_value','')) == acc : 
+                if _versionless(str(q.get('GBQualifier_value',''))) == acc : 
                     acc_cds_feat=featdict
                     exons_found=True
+                    sys.stdout.flush()
                     break
         if featdict.get('GBFeature_key','')=='source' : 
             intervals=featdict.get('GBFeature_intervals',[dict(),])[0]
             src_from=intervals.get('GBInterval_from',0)
             #srcto=intervals.get('GBInterval_to',len(ntseq))
             src_found=True
+            sys.stdout.flush()
         if exons_found and src_found: 
             break
     else : 
