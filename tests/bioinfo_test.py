@@ -46,6 +46,12 @@ class TestRemote(unittest.TestCase) :
         self.assertEqual(len(ctxt[0]),3)
 
     @time_func
+    def test_0_remote_protein(self) :
+        ctxt=ppp.get_single_remote('NP_004976',12,'V')
+        self.assertGreater(len(ctxt),0)
+        self.assertEqual(len(ctxt[0]),3)
+
+    @time_func
     def test_1_remote_cosmic(self) : 
         ctxt=ppp.get_from_cosmic('COSV55497419')
         self.assertGreater(len(ctxt),0)
