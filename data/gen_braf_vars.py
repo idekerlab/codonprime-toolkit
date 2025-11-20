@@ -1,32 +1,34 @@
-#!/bin/zsh
-
-grep 'GENEINFO=BRAF.*sense.*ORIGIN=2'  GRCh38_latest_clinvar.vcf > BRAF_vcf.vcf
-aids=( `sed 's/.*ALLELEID=\([0-9]\+\).*/^\1$/' BRAF_vcf.vcf ` )
-rex=`echo $aids | tr ' ' '|'`
-echo $rex
-
-awk '$4 ~ /'${rex}'/' hgvs4variation.txt > braf_hgvs.txt
-
-python << FIN
 import pandas as pd
+from subprocess import run
 import sys
-sys.path.append('../codonprime/'
-from pypegpermuter import aa_symbol_convert
+from codonprime.pypegpermuter import aa_symbol_convert,load_converter,_versionless
+sym2mane=load_converter('sym2mane')
 
-df=pd.read_csv('braf_hgvs.txt',sep='\t',
+with open('BRAF_vcf.vcf','w') as f : 
+    run(['grep','GENEINFO=BRAF.*sense.*ORIGIN=2','GRCh38_latest_clinvar.vcf'],stdout=f)
+
+vcf=pd.read_csv('BRAF_vcf.vcf',names=['CHROM','POS','ID','REF','ALT','QUAL','FILTER','INFO'],sep='\t')
+vids=[ '^'+v+'$' for v in vcf.ID.astype(str).unique() ]
+with open('braf_hgvs.txt','w') as f : 
+    cmd=run(['awk','$3 ~ /'+'|'.join(vids)+'/','hgvs4variation.txt'],stdout=f)
+
+hgvs=pd.read_csv('braf_hgvs.txt',sep='\t',
         names=['Symbol', 'GeneID', 'VariationID', 'AlleleID',
         'Type', 'Assembly', 'NucleotideExpression', 'NucleotideChange',
         'ProteinExpression', 'ProteinChange', 'UsedForNaming',
         'Submitted', 'OnRefSeqGene' ])
 
-df=df.query('Assembly == "GRCh38"').drop_duplicates('AlleleID')
-df['identifier']='BRAF_'+df.AlleleID.astype(str)
+#hgvs=hgvs.query('Assembly == "GRCh38"').drop_duplicates('AlleleID')
+mane=_versionless(sym2mane['BRAF'])
+hgvs=hgvs[ hgvs.ProteinExpression.str.contains(mane) ].drop_duplicates('VariationID')
+hgvs['identifier']=mane
+hgvs['name']='BRAF_'+hgvs.VariationID.astype(str)
+hgvs['installed']=hgvs.ProteinChange.apply(lambda s : aa_symbol_convert.get(s[-3:],'!'))
+hgvs['site']=hgvs.ProteinChange.apply(lambda s : int(s[5:-3]))
+hgvs['nt_original']=hgvs.VariationID.map(vcf.set_index('ID').REF.to_dict())
+hgvs['nt_installed']=hgvs.VariationID.map(vcf.set_index('ID').ALT.to_dict())
 
-import re
-df['installed']=df.ProteinChange.apply(lambda s : aa_symbol_convert.get(s[-3:],'!'))
-df['site']=df.ProteinChange.apply(lambda s : int(s[5:8]))
-FIN
-
+hgvs[['identifier','installed','site','name','nt_original','nt_installed']].to_csv('demo_braf.txt',sep='\t')
 
 
 #grexpr=( "gunzip" "-c" "hgvs4variation.txt.gz" "|" "egrep" "$aids" ) 
