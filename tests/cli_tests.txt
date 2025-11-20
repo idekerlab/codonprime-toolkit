@@ -1,0 +1,14 @@
+python ../codonprime/codonprime-cli.py -i KRAS -s 12 -n V
+python ../codonprime/codonprime-cli.py -i 3845 -s 12 -n V
+python ../codonprime/codonprime-cli.py -i NM_004985 -s 12 -n V
+python ../codonprime/codonprime-cli.py -i NP_004976 -s 12 -n V
+python ../codonprime/codonprime-cli.py --tabular ../data/demo.txt
+python ../codonprime/codonprime-cli.py --tabular ../data/demo_braf.txt
+python ../codonprime/codonprime-cli.py -i KRAS -s 12 -n V --blastdb remote
+python ../codonprime/codonprime-cli.py -i 3845 -s 12 -n V --blastdb remote
+python ../codonprime/codonprime-cli.py -i NM_004985 -s 12 -n V --blastdb remote
+python ../codonprime/codonprime-cli.py -i NP_004976 -s 12 -n V --blastdb remote
+python ../codonprime/codonprime-cli.py --cosmic COSV55497419
+python ../codonprime/codonprime-cli.py --clinvar 'NM_000410.4(HFE):c.845G>A (p.Cys282Tyr)'
+python ../codonprime/codonprime-cli.py --clinvar 9
+python ../codonprime/codonprime-cli.py --clinvar 'VCV000000009.137'
