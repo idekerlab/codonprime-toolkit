@@ -87,7 +87,9 @@ dist: clean ## builds source and wheel package
 	ls -l dist
 
 install: clean ## install the package to the active Python's site-packages
-	python -m pip install .
+	#python -m pip install .
+	python -m pip install -e .
+
 
 dockerbuild: ## build docker image and store in local repository
 	@cv=`grep '__version__' codonprime/__init__.py | sed "s/^.*= *'//" | sed "s/'.*//"`; \

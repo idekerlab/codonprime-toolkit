@@ -19,8 +19,8 @@ import gzip
 import pickle
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
-BLASTDB_PATH="../data/blastdb/hg38"
-DATA_PATH='../data/'
+BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data/blastdb/hg38"))
+DATA_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data"))
 SUB_WIN_LIMIT=30
 
 ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
@@ -97,12 +97,12 @@ def load_gff(k,force=False) :
     if (ref.get(k) is None) or force :
         #ref[k]=pd.read_csv(DATA+k+'.csv.gz',low_memory=False,keep_default_na=False)
         #ref[k]=pd.read_parquet(DATA+k+'.parquet',engine='fastparquet')
-        ref[k]=pd.read_feather(DATA_PATH+'/'+k+'.feather')
+        ref[k]=pd.read_feather(os.path.join(DATA_PATH,k+'.feather'))
     return ref[k]
 
 def load_converter(key,force=False) : 
     if (converters.get(key) is None) or force : 
-        with gzip.open(DATA_PATH+'/'+key+'.json.gz','rb') as f : 
+        with gzip.open(os.path.join(DATA_PATH,key+'.json.gz'),'rb') as f : 
             converters[key]=json.loads(f.read().decode())
 
         if key == 'e2s' : 
