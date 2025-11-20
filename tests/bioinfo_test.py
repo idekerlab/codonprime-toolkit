@@ -3,6 +3,8 @@ import unittest
 from codonprime import pypegpermuter as ppp
 import numpy as np
 import os
+ppp.BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[0],'..','data','blastdb','hg38'))
+ppp.DATA_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[0],'..','data'))+os.sep
 import time
 
 # for time_func

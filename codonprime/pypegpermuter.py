@@ -20,7 +20,7 @@ import pickle
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
 BLASTDB_PATH="../data/blastdb/hg38"
-DATAWHERE='../data/'
+DATA_PATH='../data/'
 SUB_WIN_LIMIT=30
 
 ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
@@ -97,12 +97,12 @@ def load_gff(k,force=False) :
     if (ref.get(k) is None) or force :
         #ref[k]=pd.read_csv(DATA+k+'.csv.gz',low_memory=False,keep_default_na=False)
         #ref[k]=pd.read_parquet(DATA+k+'.parquet',engine='fastparquet')
-        ref[k]=pd.read_feather(DATAWHERE+k+'.feather')
+        ref[k]=pd.read_feather(DATA_PATH+'/'+k+'.feather')
     return ref[k]
 
 def load_converter(key,force=False) : 
     if (converters.get(key) is None) or force : 
-        with gzip.open(DATAWHERE+key+'.json.gz','rb') as f : 
+        with gzip.open(DATA_PATH+'/'+key+'.json.gz','rb') as f : 
             converters[key]=json.loads(f.read().decode())
 
         if key == 'e2s' : 
@@ -471,7 +471,8 @@ def get_necessaries_from_acc_single(protein_acc,name=None) :
 
     return guts
 
-def get_nt_seq_single(acc,ntrange,blastdb_path=BLASTDB_PATH) : 
+def get_nt_seq_single(acc,ntrange,blastdb_path=None) : 
+    if blastdb_path is None : blastdb_path = BLASTDB_PATH
     sp=run(['blastdbcmd','-entry',acc,'-range',''.join([str(ntrange[0]),'-',str(ntrange[1])]),'-db',blastdb_path ],capture_output=True)
     sio=StringIO(sp.stdout.decode(encoding='utf-8'))
     sio.seek(0)
@@ -491,7 +492,8 @@ def _acc_to_fetchable(protein_acc,padding=100) :
     winbound_right=exons.max()+padding
     return (genome_acc,[winbound_left,winbound_right],exons,strand)
 
-def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=BLASTDB_PATH) :
+def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=None) :
+    if blastdb_path is None : blastdb_path = BLASTDB_PATH
 
     job_df=pd.DataFrame([ {'acc' : gacc, 'range' : '-'.join(map(str,w))} for gacc,w,exons,strand in blastdbcmd_necessaries ])
     job_df.to_csv('/tmp/blastjob.txt',sep=' ',header=False,index=False)
@@ -505,7 +507,8 @@ def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=BLASTDB_PATH) :
 
     return seq_strs
 
-def get_multiple_local(file,blastdb_path=BLASTDB_PATH) : 
+def get_multiple_local(file,blastdb_path=None) : 
+    if blastdb_path is None : blastdb_path = BLASTDB_PATH
     df=pd.read_csv(file,sep='\t').rename(columns=str.lower)
     coldiff={'site','installed','identifier'}-set(df.columns)
     if len(coldiff) > 0 : 
