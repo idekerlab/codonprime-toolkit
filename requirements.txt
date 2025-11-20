@@ -5,3 +5,4 @@ numpy
 swalign
 lxml
 pyyaml
+pyarrow
