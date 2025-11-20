@@ -403,7 +403,7 @@ def core_context_generation(res_number,dest_aa,hs,reference=None,nt_original="",
 
     is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
 
-    return [ (*v.to_context(realhs),v.to_dict() | { 'design_type' : 'Flex' if is_flex(v) else 'Strict', 'reference' : reference }) for v in sorted(varstack) ]
+    return [ (v.to_context(realhs),v.to_dict() | { 'design_type' : 'Flex' if is_flex(v) else 'Strict', 'reference' : reference }) for v in sorted(varstack) ]
 
 def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
 
@@ -712,8 +712,9 @@ class Variant(object) :
         postcontext_dest=hs.ntseq[postcontext_start_dest:postcontext_start_dest+nt_max_after]
         postcontext_endo=hs.ntseq[postcontext_start_endo:postcontext_start_endo+nt_max_after]
 
-        return ((precontext+self.endo_nt+postcontext_endo)[:winsize]
-                ,(precontext+self.dest_nt+postcontext_dest)[:winsize])
+        return precontext+'('+self.endo_nt+'/'+self.dest_nt+')'+postcontext_dest
+        #return ((precontext+self.endo_nt+postcontext_endo)[:winsize]
+                #,(precontext+self.dest_nt+postcontext_dest)[:winsize])
 
 
 class HybridSequence(object) : 
