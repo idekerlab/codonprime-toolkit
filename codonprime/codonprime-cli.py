@@ -2,7 +2,9 @@ import json
 import argparse
 import sys
 import os
+import time
 from codonprime import pypegpermuter as ppp
+from codonprime import pegrna_design 
 
 ap=argparse.ArgumentParser(
         prog='CodonPrime',
@@ -96,6 +98,65 @@ ap.add_argument('--data',
                 bash setup_data.sh && python package_gff.py
                 """)
 
+ap.add_argument("--cores",
+                type=int,
+                default=0,
+                help="""Number of cores to use for multiprocessing. 
+                Default value uses 3 available cores. 
+                Recommend no more than 3 to prevent memory issues."""
+                )
+
+ap.add_argument("--nicking",
+                action='store_true',
+                help="Additionally,
+                design nicking guides for edit (PE3) with DeepSpCas9 prediction.")
+
+
+def design_and_score(batchsequencedf,
+                     num_proc_arg=len(os.sched_getaffinity(0)),nicking=False,ngsprimer=False,run_ids=[0,]) : 
+    """Perform pegRNA predictions in batch-mode."""
+    log_entries = []
+    if 'editseq' in batchsequencedf:
+        if 'sequence_name' in batchsequencedf:
+            if len(batchsequencedf.sequence_name.unique()) == len(batchsequencedf.sequence_name):
+                print(f'... Designing pegRNAs for {len(batchsequencedf)} sequences ...')
+                try:
+                    # make sequence_name column to string even if there are only numbers
+                    batchsequencedf['sequence_name'] = batchsequencedf['sequence_name'].astype(str)
+                    pegrna_design.run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries)
+                except Exception as e:
+                    print(f"Exception: {e}")
+                    print('***\n Error :( Check your input format is compatible with CodonPrime! ')
+                    for _, row in batchsequencedf.iterrows():
+                        log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': str(e)})
+            else:
+                print('Please check your input-file! (Column "sequence_name" is not unique.)')
+                # Log error for unique names
+                for _, row in batchsequencedf.iterrows():
+                    log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': 'At least one sequence_name in input batch file is not unique. Prediction aborted.'})
+        else:
+            print('Please check your input-file! (Missing "sequence_name" column.)')
+            # Log error for missing sequence_name column
+            for _, row in batchsequencedf.iterrows():
+                log_entries.append({'sequence_name': 'Missing "sequence_name" column.', 'editseq': row['editseq'], 'log': 'Missing "sequence_name" column.'})
+
+    else:
+        print('Please check your input-file! (Missing "editseq" column.)')
+        # Log error for missing editseq column
+        for _, row in batchsequencedf.iterrows():
+            log_entries.append({'sequence_name': row['sequence_name'], 'editseq': 'Missing "editseq" column', 'log': 'Missing "editseq" column.'})
+
+    # Save log entries to CSV
+
+    log_df = pd.DataFrame(log_entries)
+    # Get current date and time
+    current_time = time.strftime("%Y%m%d_%H%M")
+    # Create the log filename with date and time
+    log_dir=os.makedirs(os.path.join(__file__,'..','log'),exist_ok=True)
+    log_filename = f"{current_time}_batch_logfile.csv"
+    os.makedirs(log_dir, exist_ok=True)
+    log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
+
 def main(ap,args=None) : 
 
     parsed=ap.parse_args(args)
@@ -142,6 +203,18 @@ def main(ap,args=None) :
             contexts=ppp.get_multiple_local(tabular_fp,blastdb_path=ns['blastdb'])
         else :
             raise ValueError('How did this even happen?')
+
+        cframe=pd.DataFrame(data=[ c[1] for c in contexts ]).rename(columns={ 'reference' : 'sequence_name' })
+        cframe['editseq']=[ c[0] for c in contexts ]
+
+        design_and_score(cframe,
+                         num_proc_arg=ns.get('cores'),
+                         nicking,
+                         ngsprimer=False,
+                         run_ids=[0,]
+                         )
+
+
 
 if __name__ == '__main__' : 
     main(ap)
