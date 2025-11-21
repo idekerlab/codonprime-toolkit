@@ -3,8 +3,8 @@ import argparse
 import sys
 import os
 import time
+import pandas as pd
 from codonprime import pypegpermuter as ppp
-from codonprime import pegrna_design 
 
 ap=argparse.ArgumentParser(
         prog='CodonPrime',
@@ -54,6 +54,12 @@ mutex_grp.add_argument('--imports',
                        action='store_true',
                        help="do nothing (for debugging)")
 
+
+ap.add_argument('--output',
+                action='store',
+                type=str,
+                default='.',
+                help="Directory containing output.")
 
 ap.add_argument('--site','-s',
                 action='store',
@@ -108,12 +114,13 @@ ap.add_argument("--cores",
 
 ap.add_argument("--nicking",
                 action='store_true',
-                help="Additionally,
-                design nicking guides for edit (PE3) with DeepSpCas9 prediction.")
+                help="""Additionally, design nicking guides for edit (PE3)
+                with DeepSpCas9 prediction.""")
 
 
-def design_and_score(batchsequencedf,
-                     num_proc_arg=len(os.sched_getaffinity(0)),nicking=False,ngsprimer=False,run_ids=[0,]) : 
+def design_and_score(batchsequencedf,out_dir='.',
+                     num_proc_arg=max(len(os.sched_getaffinity(0)),3),nicking=False,ngsprimer=False,run_ids=0) : 
+    from codonprime import pegrna_design 
     """Perform pegRNA predictions in batch-mode."""
     log_entries = []
     if 'editseq' in batchsequencedf:
@@ -152,7 +159,7 @@ def design_and_score(batchsequencedf,
     # Get current date and time
     current_time = time.strftime("%Y%m%d_%H%M")
     # Create the log filename with date and time
-    log_dir=os.makedirs(os.path.join(__file__,'..','log'),exist_ok=True)
+    log_dir=os.path.abspath(os.path.join(os.path.split(__file__)[0],'..','log'))
     log_filename = f"{current_time}_batch_logfile.csv"
     os.makedirs(log_dir, exist_ok=True)
     log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
@@ -207,11 +214,15 @@ def main(ap,args=None) :
         cframe=pd.DataFrame(data=[ c[1] for c in contexts ]).rename(columns={ 'reference' : 'sequence_name' })
         cframe['editseq']=[ c[0] for c in contexts ]
 
+        out_dir=ns.get('output','.')
+        os.makedirs(out_dir,exist_ok=True)
+
         design_and_score(cframe,
                          num_proc_arg=ns.get('cores'),
-                         nicking,
+                         out_dir=out_dir,
+                         nicking=True,
                          ngsprimer=False,
-                         run_ids=[0,]
+                         run_ids=0,
                          )
 
 

@@ -384,15 +384,15 @@ def core_remote_retrieval(identifier,res_number,dest_aa) :
     guts=extract_necessaries_from_rsg_record(rsg,acc)
     return guts
 
-def core_context_generation(res_number,dest_aa,hs,reference=None,nt_original="",nt_installed="") : 
+def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     if type(hs) == str : 
         realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'))
     else :
         realhs=hs
 
-    if reference is None : 
-        reference='_'.join([realhs.name,str(res_number),dest_aa])
+    if base_reference is None : 
+        base_reference='_'.join([realhs.name,str(res_number),dest_aa])
 
     vs=realhs.gen_vcs_by_aa(int(res_number),str(dest_aa))
     pams=[ realhs.pams_for_variant(v,max_dist=SUB_WIN_LIMIT+5) for v in vs ]
@@ -403,19 +403,19 @@ def core_context_generation(res_number,dest_aa,hs,reference=None,nt_original="",
 
     is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
 
-    return [ (v.to_context(realhs),v.to_dict() | { 'design_type' : 'Flex' if is_flex(v) else 'Strict', 'reference' : reference }) for v in sorted(varstack) ]
+    return [ (v.to_context(realhs),v.to_dict() | { 'design_type' : 'Flex' if is_flex(v) else 'Strict', 'reference' : base_reference+'_'+'{:0>3}'.format(e) }) for e,v in enumerate(sorted(varstack)) ]
 
 def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
 
     guts=core_remote_retrieval(identifier,res_number,dest_aa)
     hs=HybridSequence(**guts)
-    cgs=core_context_generation(res_number,dest_aa,hs,reference=reference,nt_original=nt_original,nt_installed=nt_installed)
+    cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
     return cgs
 
 def get_single_local(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
     guts=core_local_retrieval_single(identifier,res_number,dest_aa)
     hs=HybridSequence(**guts)
-    cgs=core_context_generation(res_number,dest_aa,hs,reference=reference,nt_original=nt_original,nt_installed=nt_installed)
+    cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
     return cgs
 
 def xscript_to_protein_local(xscripts) : 
