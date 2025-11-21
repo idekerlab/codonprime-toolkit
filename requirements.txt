@@ -6,3 +6,5 @@ swalign
 lxml
 pyyaml
 pyarrow
+genet
+viennaRNA
