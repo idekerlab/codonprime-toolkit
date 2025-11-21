@@ -1,6 +1,8 @@
 """
 
-CodonPrime pegRNA prediction script
+
+CodonPrime pegRNA prediction script test foo
+
 1. Parse input sequences
 2. Design strict and flex pegRNAs for a amino-acid substitution
 3. Predict amino-acid editing effienciy of pegRNAs
@@ -1095,4 +1097,5 @@ if __name__ == "__main__":
             print(f'Summarization completed! Summary file saved as {summary_filename} in the output directory.')
         print('Batch processing completed!')
     else:
+
         print('Please specify how to run CodonPrime ("single" or "batch") as argument after the script name.')
