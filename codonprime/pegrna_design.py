@@ -1,6 +1,6 @@
 """
 
-CodonPrime pegRNA prediction script
+CodonPrime pegRNA prediction script test
 1. Parse input sequences
 2. Design strict and flex pegRNAs for a amino-acid substitution
 3. Predict amino-acid editing effienciy of pegRNAs
