@@ -1,12 +1,23 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+
+CodonPrime experiment runner (CLI).
+
+This script provides a command-line interface to launch CodonPrime model
+training, validation, and testing across multiple folds. It supports parallel
+fold execution, Optuna-based hyperparameter tuning, and experiment tracking
+through the ExperimentRunner framework.
+"""
 import argparse
 import os
 import torch
 from multiprocessing import Process
 
-from pridict.pridictv2.experiment_runner import *
-from pridict.pridictv2.data_preprocess import *
-from pridict.pridictv2.dataset import *
-from pridict.pridictv2.run_workflow import *
+from .experiment_runner import *
+from .data_preprocess import *
+from .dataset import *
+from .run_workflow import *
 
 import warnings
 from Bio import BiopythonDeprecationWarning
