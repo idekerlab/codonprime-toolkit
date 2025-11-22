@@ -56,9 +56,9 @@ from genet.predict.Nuclease import SpCas9
 warnings.filterwarnings("ignore", category=BiopythonDeprecationWarning)
 warnings.filterwarnings("ignore", "Function deprecated please use \"design_primers\" instead", category=UserWarning)
 
-from codonprime.codonprime.utilities import *
-from codonprime.codonprime.dataset import *
-from codonprime.codonprime.predict_outcome import CodonPrimeModel
+from .utilities import *
+from .dataset import *
+from .predict_outcome import CodonPrimeModel
 
 def primesequenceparsing(sequence: str) -> object:
     """
