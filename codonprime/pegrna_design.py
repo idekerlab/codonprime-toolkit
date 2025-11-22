@@ -632,6 +632,7 @@ def compute_pegRNA_features(df):
     return out
 
 def model_predicting(peg_df, run_ids, model_root_dir):
+    """Stage 3: Predicting AA editing efficiency."""
     if peg_df.empty:
         return peg_df
 
@@ -717,8 +718,7 @@ def pegRNAfinder(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer,mode
         if queue is not None:
             queue.put((pindx, error_message, early_exit))
 
-
-# editseq_test = 'GCCTGGAGGTGTCTGGGTCCCTCCCCCACCCGACTACTTCACTCTCTGTCCTCTCTGCCCAGGAGCCCAGGATGTGCGAGTTCAAGTGCTACCCGA(G/C)GTGCGAGGCCAGCTCGGGGGCACCGTGGAGCTGCCGTGCCACCTGCTGCCACCTGTTCCTGGACTGTACATCTCCCTGGTGACCTGGCAGCGCCCAGATGCACCTGCGAACCACCAGAATGTGGCCGC'
+# editseq_test = 'TTTTGCCTGGAGGTGTCTGGGTCCCTCCCCCACCCGACTACTTCACTCTCTGTCCTCTCTGCCCAGGAGCCCAGGATGTGCGAGTTCAAGTGCTACCCGA(G/C)GTGCGAGGCCAGCTCGGGGGCACCGTGGAGCTGCCGTGCCACCTGCTGCCACCTGTTCCTGGACTGTACATCTCCCTGGTGACCTGGCAGCGCCCAGATGCACCTGCGAACCACCAGAATGTGGCCGC'
 
 def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries):
 
