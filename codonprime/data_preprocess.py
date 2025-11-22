@@ -1,3 +1,7 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+"""
 import re
 import itertools
 import os

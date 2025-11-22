@@ -1,3 +1,13 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+
+Utility functions for CodonPrime.
+
+This module provides general-purpose utilities for file I/O, logging,
+correlation computation, GPU management, performance metrics, and visualization.
+It supports model training, evaluation, and result management across CodonPrime workflows.
+"""
 import os
 import shutil
 import pickle
@@ -24,8 +34,6 @@ class ContModelScore:
         
 
 def build_predictions_df(seq_ids, true_score, pred_score, y_ref_names, dset_names=None):
-         
-    
     seqid_inpseq_df = pd.DataFrame(seq_ids)
     seqid_inpseq_df.columns = ['seq_id']
 
@@ -34,43 +42,50 @@ def build_predictions_df(seq_ids, true_score, pred_score, y_ref_names, dset_name
 
     df_dict = {}
 
+    # ----------------------------
+    # true scores (if available)
+    # ----------------------------
     if true_score is not None:
         true_score_arr = np.array(true_score)
-        if len(true_score_arr.shape) == 1: # (nsamples,)
-            true_score_arr = true_score_arr.reshape(-1,1)
+        if len(true_score_arr.shape) == 1:  # (nsamples,)
+            true_score_arr = true_score_arr.reshape(-1, 1)
         
         num_targets = true_score_arr.shape[-1]
         true_scores_dict = {}
-        for i in range (num_targets):
+        for i in range(num_targets):
             target_name = y_ref_names[i]
             true_scores_dict[f'true_{target_name}'] = true_score_arr[:, i]
         df_dict.update(true_scores_dict)
 
+    # ----------------------------
+    # predicted scores
+    # ----------------------------
     pred_score_arr = np.array(pred_score)
-    if len(pred_score_arr.shape) == 1: # (nsamples,)
+    if len(pred_score_arr.shape) == 1:  # (nsamples,)
         pred_score_arr = pred_score_arr.reshape(-1, 1)
-    
+
     num_targets = pred_score_arr.shape[-1]
-    assert num_targets in {1,2, 3}, '# of predicted outcomes should be at max 3'
+
+    # ✅ Add this block here
+    if not y_ref_names:
+        y_ref_names = [f"target{i}" for i in range(num_targets)]
+
+    assert num_targets in {1, 2, 3}, '# of predicted outcomes should be at max 3'
+
     pred_scores_dict = {}
     if num_targets > 1:
-        for i in range (num_targets):
-            target_name = target_names[i]
+        for i in range(num_targets):
+            target_name = y_ref_names[i]
             pred_scores_dict[f'pred_{target_name}'] = pred_score_arr[:, i]
     elif num_targets == 1:
         target_name = y_ref_names[0]
         pred_scores_dict[f'pred_{target_name}'] = pred_score_arr[:, 0]
- 
 
-    # print('true_score_arr.shape:', true_score_arr.shape)
-    # print('pred_score_arr.shape:',pred_score_arr.shape)
     df_dict.update(pred_scores_dict)
     predictions_df = pd.concat([seqid_inpseq_df, pd.DataFrame(df_dict)], axis=1)
 
-    # print('pred.shape:', predictions_df.shape)
     if dset_names is not None:
         predictions_df.drop_duplicates(['seq_id', 'dataset_name'], inplace=True)
-        # print('after removing duplicates -> pred.shape:', predictions_df.shape)
 
     return predictions_df
 

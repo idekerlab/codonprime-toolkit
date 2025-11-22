@@ -1,5 +1,14 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+
+Custom loss functions for CodonPrime model training.
+"""
+
 import torch
 from torch import nn
+import torch.nn as nn
+import torch.nn.functional as F
 
 
 class CELoss(nn.Module):
@@ -66,12 +75,6 @@ class BalancedMSELoss(nn.Module):
             total_loss += l
         return total_loss
 
-
-
-
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
 class ScaledMSELoss(nn.Module):
     def __init__(self, orig_threshold=5.0, k=6.0, cap=5.0):

@@ -1,3 +1,16 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+
+Core model components for CodonPrime.
+
+This module defines neural network building blocks used in the CodonPrime
+architecture, including nucleotide and annotation embedders, attention modules,
+feed-forward encoders, and decoders. These components transform sequence and
+annotation features into high-dimensional representations for prime editing
+efficiency prediction.
+"""
+
 import torch
 from torch import nn
 

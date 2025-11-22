@@ -1,7 +1,10 @@
-# experiment_runner.py
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
 
+Run CodonPrime model training experiment.
+"""
 from __future__ import annotations
-
 import json
 import os
 import pickle
@@ -16,7 +19,6 @@ from tqdm.auto import tqdm
 import sys
 
 logger = logging.getLogger(__name__)   # (1) no global basicConfig here per your request
-
 
 # ----------------------------- Types & helpers (2) -----------------------------
 
