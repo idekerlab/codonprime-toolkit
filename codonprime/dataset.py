@@ -88,6 +88,7 @@ class PEDataTensor(Dataset):
                 self.x_mut_len[idx],
                 self.seqlevel_feat[idx],
                 self.y_score[idx],
+                idx,  
                 self.seq_ids[idx],       # sequence ID for tracking
             )
         else:
