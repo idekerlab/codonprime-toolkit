@@ -1,3 +1,5 @@
+#!/usr/bin/env python
+
 import json
 import argparse
 import sys
@@ -14,9 +16,9 @@ ap=argparse.ArgumentParser(
 mutex_grp=ap.add_mutually_exclusive_group(required=True)
 mutex_grp.add_argument('--identifier','-i',
                        action='store',
-                       help="""Identifier of target gene or protein. 
-                            Accepted identifiers are GeneID (integer), 
-                            HUGO Gene Symbol, Protein accession (e.g. NP_), 
+                       help="""Identifier of target gene or protein.
+                            Accepted identifiers are GeneID (integer),
+                            HUGO Gene Symbol, Protein accession (e.g. NP_),
                             RNA accession (e.g. NM_). Gene-level identifiers
                             will be mapped to MANE transcript/protein isoforms.
                        """,
@@ -91,7 +93,7 @@ ap.add_argument('--name',
 ap.add_argument('--blastdb',
                 action='store',
                 default=os.path.abspath(os.path.join(os.path.split(__file__)[0],'../data/blastdb/hg38',)),
-                help="""File path accessed by blastdbcmd, used for batch input. 
+                help="""File path accessed by blastdbcmd, used for batch input.
                 Providing "remote" will use remote fetchers (generally slower)""")
 
 ap.add_argument('--data',
@@ -107,8 +109,8 @@ ap.add_argument('--data',
 ap.add_argument("--cores",
                 type=int,
                 default=0,
-                help="""Number of cores to use for multiprocessing. 
-                Default value uses 3 available cores. 
+                help="""Number of cores to use for multiprocessing.
+                Default value uses 3 available cores.
                 Recommend no more than 3 to prevent memory issues."""
                 )
 
@@ -118,9 +120,31 @@ ap.add_argument("--nicking",
                 with DeepSpCas9 prediction.""")
 
 
+def _get_core_count() -> int:
+    """
+    Get number of accessible cores up to 3
+
+    :return: Number of accessible cpu cores up to 3
+    :rtype: int
+    """
+    max_num_cores = 3
+    cpu_count = 0
+    try:
+        # NOTE: only available on some Unix platforms
+        cpu_count = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cpu_count = os.cpu_count()
+        if not isinstance(cpu_count, int):
+            cpu_count = max_num_cores
+    return max(cpu_count, max_num_cores)
+
 def design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=max(len(os.sched_getaffinity(0)),3),nicking=False,ngsprimer=False,run_ids=0) : 
-    from codonprime import pegrna_design 
+                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=0):
+
+    if num_proc_arg is None:
+        num_proc_arg = _get_core_count()
+
+    from codonprime import pegrna_design
     """Perform pegRNA predictions in batch-mode."""
     log_entries = []
     if 'editseq' in batchsequencedf:
@@ -164,7 +188,7 @@ def design_and_score(batchsequencedf,out_dir='.',
     os.makedirs(log_dir, exist_ok=True)
     log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
 
-def main(ap,args=None) : 
+def main(ap,args=None) :
 
     parsed=ap.parse_args(args)
     ns=vars(parsed)
@@ -172,14 +196,14 @@ def main(ap,args=None) :
     ppp.DATA_PATH=ns['data']
     ppp.BLASTDB_PATH=ns['blastdb']
 
-    if not ns.get('imports') : 
+    if not ns.get('imports') :
         if ns.get('identifier') :
             site=ns.get('site')
             installed=ns.get('installed')
             identifier=ns.get('identifier')
-            if not ppp.validate_site(site) : 
+            if not ppp.validate_site(site) :
                 raise ValueError('Site must be interpretable as a positive integer (given : {})'.format(site))
-            if not ppp.validate_dest(installed) : 
+            if not ppp.validate_dest(installed) :
                 raise ValueError('Destination AA must be a single-letter amino acid code or asterisk (given : {})'.format(installed))
 
             if ns.get('blastdb') == 'remote' :
@@ -190,22 +214,22 @@ def main(ap,args=None) :
                         reference=ns.get('name','_'.join([identifier,str(site),str(installed)])),
                         )
 
-            else : 
+            else :
                 contexts=ppp.get_single_local(identifier,
                                               site,
                                               installed,
                                               reference=ns.get('name','_'.join([identifier,str(site),str(installed)])),
                                               )
 
-        elif ns.get('cosmic') : 
+        elif ns.get('cosmic') :
             cosmic=ns.get('cosmic')
             contexts=ppp.get_from_cosmic(cosmic)
 
-        elif ns.get('clinvar') : 
+        elif ns.get('clinvar') :
             clinvar=ns.get('clinvar')
             contexts=ppp.get_from_clinvar(clinvar)
 
-        elif ns.get('tabular') : 
+        elif ns.get('tabular') :
             tabular_fp=ns.get('tabular')
             contexts=ppp.get_multiple_local(tabular_fp,blastdb_path=ns['blastdb'])
         else :
@@ -227,5 +251,5 @@ def main(ap,args=None) :
 
 
 
-if __name__ == '__main__' : 
+if __name__ == '__main__' :
     main(ap)
