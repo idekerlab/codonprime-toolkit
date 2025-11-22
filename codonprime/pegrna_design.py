@@ -1,19 +1,16 @@
 """
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
 
+CodonPrime pegRNA prediction script.
 
-CodonPrime pegRNA prediction script test foo
-
-1. Parse input sequences
-2. Design strict and flex pegRNAs for a amino-acid substitution
-3. Predict amino-acid editing effienciy of pegRNAs
-4. Sort and pick top strict and flex pegRNAs
-
+This script performs the following steps:
+1. Parse input sequences.
+2. Design strict and flexible pegRNAs for a given amino acid substitution.
+3. Predict amino acid editing efficiency of designed pegRNAs using the CodonPrime Transformer model.
 """
 
 ### set parameters first ###
-
-# set filename of batchfile located in same folder as this python script
-batchfile = 'batchfile_template.csv'
 
 # set all PBS lengths which should be predicted; more PBS lengths leads to longer prediction time; default 7-15 bp
 PBSlengthrange = range(7,16)
@@ -59,10 +56,9 @@ from genet.predict.Nuclease import SpCas9
 warnings.filterwarnings("ignore", category=BiopythonDeprecationWarning)
 warnings.filterwarnings("ignore", "Function deprecated please use \"design_primers\" instead", category=UserWarning)
 
-from codonprime.codonprime.utilities import *
-from codonprime.codonprime.dataset import *
-from codonprime.codonprime.predict_outcome import CodonPrimeModel
-
+from .utilities import *
+from .dataset import *
+from .predict_outcome import CodonPrimeModel
 
 def primesequenceparsing(sequence: str) -> object:
     """
@@ -178,7 +174,7 @@ def editorcharacteristics(editor):
         numberN = 1
         PAM_length = len(PAM) - 4 + numberN # 3 in this case
         variant = 'PE2-NGG'
-        protospacerlength = 19
+        protospacerlength = 20
         PAM_side = 'right'
         primescaffoldseq = 'GTTTTAGAGCTAGAAATAGCAAGTTAAAATAAGGCTAGTCCGTTATCAACTTGAAAAAGTGGCACCGAGTCGGTGC'
         #primescaffoldseq = 'GTTTCAGAGCTATGCTGGAAACAGCATAGCAAGTTGAAATAAGGCTAGTCCGTTATCAACTTGAAAAAGTGGCACCGAGTCGGTGC'
@@ -303,18 +299,18 @@ class SeqFeatExtractor:
             PBSmt = mt.Tm_Wallace(Seq(row['PBS']))
 
             # Handle indels (indicated by "-")
-            if row['original_base'] == '-':
+            if row['Original_base'] == '-':
                 original_base_mt = 0
                 original_base_mt_nan = 1
             else:
-                original_base_mt = mt.Tm_Wallace(Seq(row['original_base']))
+                original_base_mt = mt.Tm_Wallace(Seq(row['Original_base']))
                 original_base_mt_nan = 0
 
-            if row['edited_base'] == '-':
+            if row['Edited_base'] == '-':
                 edited_base_mt = 0
                 edited_base_mt_nan = 1
             else:
-                edited_base_mt = mt.Tm_Wallace(Seq(row['edited_base']))
+                edited_base_mt = mt.Tm_Wallace(Seq(row['Edited_base']))
                 edited_base_mt_nan = 0
 
             return pd.Series([
@@ -368,134 +364,6 @@ def nickingguide(original_seq, PAMposition, protospacerlength):
 
     return nickprotospacer, nickdeepcas9
 
-# ==========================
-#  Feature List for CodonPrime (XZ) – FIXED
-# ==========================
-
-seqfeat_xz = [
-    # Length-related features
-    "Correction_Length", "RToverhanglength", "RTlength", "PBSlength", "extlength",
-
-    # Melting temperature (Tm) features
-    "Tm_PBS", "Tm_RTT",
-
-    # Base count / GC content features
-    "nGC_PBS", "nGC_RTT", "nGC_ext", "nGC_RHA",
-    "fGC_PBS", "fGC_RTT", "fGC_ext", "fGC_RHA",
-
-    # DeepSpCas9 prediction score
-    "DeepSpCas9_score",
-]
-
-def get_codonprime_model_template():
-    """
-    Create a CodonPrimeModel instance with your exact training settings.
-    """
-    device = get_device(True, 0)
-    wsize = 40
-    normalize_opt = None  # No normalization for seqfeat_xz
-
-    model = CodonPrimeModel(
-        device=device,
-        wsize=wsize,
-        normalize=normalize_opt,
-        include_MFE=False,
-        include_addendumfeat=False,
-        seqfeat_list=seqfeat_xz,
-        fdtype=torch.float32
-    )
-
-    return model
-
-def load_codonprime_model(run_num=0):
-    """
-    Load the single trained CodonPrime model from disk.
-    Returns: (loaded_model, model_dir)
-    """
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    model_dir = os.path.join(
-        script_dir, 'trained_models', 'codonprime', 'exp_2025-11-20_23-00-00', 'train_val', f'run_{run_num}'
-    )
-
-    codonprime_model = get_codonprime_model_template()
-    loaded_model = codonprime_model.build_retrieve_models(model_dir)
-
-    return loaded_model, model_dir
-
-
-def deeppridict(pegdataframe, loaded_model, model_dir):
-    """Perform score prediction on dataframe of features based on RNN model.
-    
-    Args:
-        pegdataframe: pandas DataFrame containing the processed sequence features
-        models_lst: list of tuples of (codonprime_model, model_run_dir)
-    
-    """
-
-    # setup the dataframe
-    deepdfcols = ['wide_initial_target', 'wide_mutated_target', 'deepeditposition', 
-                  'deepeditposition_lst', 'Correction_Type', 'Correction_Length', 
-                  'protospacerlocation_only_initial', 'PBSlocation',
-                  'RT_initial_location', 'RT_mutated_location',
-                  'RToverhangmatches', 'RToverhanglength', 
-                  'RTlength', 'PBSlength', 'RTmt', 'RToverhangmt','PBSmt','protospacermt',
-                  'extensionmt','original_base_mt','edited_base_mt','original_base_mt_nan',
-                  'edited_base_mt_nan']
-
-    deepdf = pegdataframe[deepdfcols].copy()
-    deepdf.insert(1, 'seq_id', list(range(len(deepdf))))
-    deepdf['protospacerlocation_only_initial'] = deepdf['protospacerlocation_only_initial'].apply(lambda x: str(x))
-    deepdf['PBSlocation'] = deepdf['PBSlocation'].apply(lambda x: str(x))
-    deepdf['RT_initial_location'] = deepdf['RT_initial_location'].apply(lambda x: str(x))
-    deepdf['RT_mutated_location'] = deepdf['RT_mutated_location'].apply(lambda x: str(x))
-    deepdf['deepeditposition_lst'] = deepdf['deepeditposition_lst'].apply(lambda x: str(x))
-
-    # set mt for deletions to 0:
-    deepdf['edited_base_mt'] = deepdf.apply(lambda x: 0 if x.Correction_Type == 'Deletion' else x.edited_base_mt,
-                                            axis=1)
-
-    deepdf['original_base_mt'] = deepdf.apply(lambda x: 0 if x.Correction_Type == 'Insertion' else x.original_base_mt,
-                                              axis=1)
-    
-    deepdf = pegdataframe.copy()
-    
-    plain_tcols = ['AAeidt', 'NTedit']
-    cell_types = ["HEK"]
-    batch_size = int(1500/len(cell_types))
-
-    codonprime_model = get_codonprime_model_template()
-
-    # print('deepdf[seq_id]:\n', deepdf['seq_id'])
-    # data processing for the same data can be done once given that we already specified the cell_types a priori
-    dloader = codonprime_model.prepare_data(deepdf, 
-                                        None, # since we are specifying cell types model_name can be ignored
-                                        cell_types=cell_types, 
-                                        y_ref=[], 
-                                        batch_size=batch_size)
-    
-    all_avg_preds = {} 
-
-    for model_id, model_runs_lst in models_lst_dict.items():
-    
-        pred_dfs = [] # List to store prediction dataframes for each model
-        
-        runs_c = 0
-        for loaded_model_lst, model_dir in model_runs_lst: # Iterate over each model
-            # Predict using the current model
-            pred_df = prieml_model.predict_from_dloader_using_loaded_models(dloader, loaded_model_lst, y_ref=plain_tcols)
-            pred_df['run_num'] = runs_c # this is irrelevant as we will average at the end
-            pred_dfs.append(pred_df) # Append the prediction dataframe to the list
-            runs_c += 1
-            # print('pred_df:\n', pred_df)
-        # compuate average prediction across runs
-        pred_df_allruns = pd.concat(pred_dfs, axis=0, ignore_index=True)
-        avg_preds = prieml_model.compute_avg_predictions(pred_df_allruns)
-        avg_preds['model'] = model_id
-        # store the average prediction dataframe in for a specified model in a dictionary
-        all_avg_preds[model_id] = avg_preds
-    # print('all_avg_predicitons:\n', all_avg_preds)
-    return all_avg_preds
-
 
 def parallel_batch_analysis(inp_dir, inp_fname, out_dir, num_proc_arg, nicking, ngsprimer, run_ids=[0]):
     """Perform pegRNA predictions in batch-mode."""
@@ -511,7 +379,7 @@ def parallel_batch_analysis(inp_dir, inp_fname, out_dir, num_proc_arg, nicking, 
                     run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries)
                 except Exception as e:
                     print(f"Exception: {e}")
-                    print('***\n Error :( Check your input format is compatible with CodonPrime! )
+                    print('***\n Error :( Check your input format is compatible with CodonPrime!)')
                     for _, row in batchsequencedf.iterrows():
                         log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': str(e)})
             else:
@@ -634,7 +502,7 @@ def pegRNA_searching(
         protospacer_end = XPAM + (len(PAM) - 7)
         protospacer_start = protospacer_end - protospacerlength
         protospacer = original_seq[protospacer_start:protospacer_end]
-        protospacer = ('G' + protospacer)  # force G at +1 as you had
+        #protospacer = ('G' + protospacer)  # force G at +1 as you had
 
         # 74-nt windows starting 4 nt upstream of protospacer start
         window_start = max(0, protospacer_start - WINDOW_UPSTREAM)
@@ -719,7 +587,7 @@ def pegRNA_searching(
                     'wide_initial_target': wide_initial_target,
                     'wide_mutated_target': wide_mutated_target,
                     
-                    'spacer': protospacer,
+                    'sgRNA': protospacer,
                     'PBS_rc':PBSseq,
                     'PBS': PBSrev,
                     'RTT_rc': RTseq[rto],
@@ -746,6 +614,7 @@ def pegRNA_searching(
 
     return name, pd.DataFrame(rows), pd.DataFrame(nicking_rows)
 
+
 def compute_pegRNA_features(df):
     """Stage 2: add Tm features + RToverhang matches; normalize deletion/insertion Tm edge cases."""
     if df.empty:
@@ -757,54 +626,38 @@ def compute_pegRNA_features(df):
     out = setfeat_extractor.add_gc_features(out)
     out = setfeat_extractor.add_tm_features(out)
     out = setfeat_extractor.add_spcas9_score(out)
+    out = setfeat_extractor.add_Tm_Wallace(out)
 
     # Melting temps
     return out
 
-def model_predicting(peg_df, models_list, libdiverse_csv_path):
-    """Stage 3: run CodonPrime on features and attach scores, ranks, percentiles."""
+def model_predicting(peg_df, run_ids, model_root_dir):
+    """Stage 3: Predicting AA editing efficiency."""
     if peg_df.empty:
         return peg_df
 
-    all_avg_preds = deeppridict(peg_df, models_list)
-    cell_types = get_cell_types()
+    peg_df = peg_df.copy()
+    peg_df["seq_id"] = ["seq_" + str(i) for i in range(len(peg_df))]
 
-    tmp = [all_avg_preds[mid] for mid in all_avg_preds]
-    pred_df = pd.concat(tmp, axis=0, ignore_index=True)
-    agg_df = compute_average_predictions(pred_df, grp_cols=['seq_id', 'dataset_name'])
+    codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
+    dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
 
-    # attach average edited predictions per cell type
-    for ct in cell_types:
-        cond = (agg_df['dataset_name'] == ct)
-        avg_edited_eff = (agg_df.loc[cond, 'pred_AAedit'].values) * 100
-        peg_df.insert(len(peg_df.columns), f'CodonPrime_editing_Score_deep_{ct}', avg_edited_eff)
+    pred_dfs = []
+    for run_idx in run_ids:
+        model_dir = os.path.join(model_root_dir, f"run_{run_idx}")
+        pred_df = codonprime_model.predict_from_dloader(dloader, model_dir, y_ref=['AAedit'])
+        pred_df["run_num"] = run_idx
+        pred_dfs.append(pred_df)
 
-    # ranks + percentiles
-    libdiversedf = pd.read_csv(libdiverse_csv_path)
-    def find_closest_percentile(value, ref_col, pct_col):
-        idx = (ref_col - value).abs().idxmin()
-        return pct_col.loc[idx]
+    all_preds = pd.concat(pred_dfs, axis=0, ignore_index=True)
+    avg_preds = all_preds.groupby("seq_id", as_index=False).mean(numeric_only=True)
+    avg_preds.drop(columns=["run_num"], errors="ignore", inplace=True)
 
-    for ct in cell_types:
-        score_col = f'CodonPrime_editing_Score_deep_{ct}'
-        peg_df.sort_values(by=[score_col], inplace=True, ascending=False)
-        peg_df[f'{ct}_rank'] = range(1, len(peg_df) + 1)
-        peg_df[f'{ct}_percentile_to_librarydiverse'] = peg_df[score_col].apply(
-            lambda x: find_closest_percentile(x, libdiversedf[f'{ct}averageedited'], libdiversedf[f'{ct}percentile'])
-        )
+    pred_out = pd.merge(peg_df, avg_preds, on="seq_id", how="left")
+    return pred_out
 
-    # reorder with scores/percentiles/ranks first
-    all_cols = peg_df.columns.tolist()
-    score_cols = [c for c in all_cols if c.startswith('CodonPrime_editing_Score_deep_')]
-    pct_cols = [c for c in all_cols if c.endswith('_percentile_to_librarydiverse')]
-    rank_cols = [c for c in all_cols if c.endswith('_rank')]
-    front = ['sequence_name'] + score_cols + pct_cols + rank_cols
-    rest = [c for c in all_cols if c not in front]
-    peg_df = peg_df[front + rest]
 
-    return peg_df
-
-def pegRNAfinder(dfrow, models_list, queue, pindx, pred_dir, nicking, ngsprimer,
+def pegRNAfinder(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer,model_root_dir,
                  editor='PE2-NGG', PBSlength_variants=PBSlengthrange, windowsize=windowsize_max,
                  RTseqoverhang_variants=RToverhanglengthrange):
     """Orchestrator: search → features → model. Honors CP_SEARCH_ONLY=1 to stop after search."""
@@ -828,7 +681,7 @@ def pegRNAfinder(dfrow, models_list, queue, pindx, pred_dir, nicking, ngsprimer,
             raise ValueError(f"No PAM (NGG) found within window (nick ≤ {windowsize} nt from edit).")
 
         # write search outputs
-        raw_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full.csv"), index=False)
+        #raw_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full.csv"), index=False)
         if nicking and not nick_df.empty:
             nick_df.to_csv(os.path.join(pred_dir, f"{name}_nicking_guides.csv"), index=False)
 
@@ -840,7 +693,7 @@ def pegRNAfinder(dfrow, models_list, queue, pindx, pred_dir, nicking, ngsprimer,
 
         # ── Stage 2: FEATURES ───────────────────────────
         feat_df = compute_pegRNA_features(raw_df)
-        feat_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full_features.csv"), index=False)
+        #feat_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full_features.csv"), index=False)
 
         # ── Early exit path for quick test ──────────────
         if CP_FEATURE_ONLY:    
@@ -848,43 +701,24 @@ def pegRNAfinder(dfrow, models_list, queue, pindx, pred_dir, nicking, ngsprimer,
             print("[pegRNAfinder] FEATURE_ONLY=1 → stopping after featurecomputing")
             return  # <-- nothing below runs in this function; finally will still execute
 
-        
-        # ── Stage 3: MODEL ─────────────────────────────
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        libdiverse_path = os.path.join(script_dir, 'dataset', '20230913_Library_Diverse_Ranking_Percentile.csv')
-        final_df = model_predicting(feat_df, models_list, libdiverse_path)
-        final_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full.csv"), index=False)
-
-        if nicking and not nick_df.empty:
-            nick_df['DeepCas9score'] = deepcas9(nick_df['30bpseq'].tolist())
-            nick_df.sort_values(by=['DeepCas9score'], inplace=True, ascending=False)
-            nick_df.to_csv(os.path.join(pred_dir, f"{name}_nicking_guides.csv"), index=False)
+        # ── Stage 3: PREDICTION ─────────────────────────
+        print("[pegRNAfinder] Running CodonPrime model prediction...")
+        pred_df = model_predicting(
+            peg_df=feat_df,
+            run_ids=run_ids,
+            model_root_dir=model_root_dir
+        )
+        pred_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full_predictions.csv"), index=False)
 
     except Exception as e:
-        print('-- Exception occurred --')
-        print(e)
-        error_message = e
+        error_message = f"[pegRNAfinder] ERROR: {e}"
+        print(error_message)
+
     finally:
-        # Avoid double queue messages on early exit
-        if error_message is None and not early_exit:
-            queue.put((pindx, 'Prediction successful!'))
-        elif error_message is not None:
-            queue.put((pindx, error_message))
-        else:
-            queue.put((pindx, 'Search-only OK'))
+        if queue is not None:
+            queue.put((pindx, error_message, early_exit))
 
-
-def compute_average_predictions(df, grp_cols=['seq_id', 'dataset_name']):
-    tcols = ['pred_averageedited', 'pred_averageunedited', 'pred_averageindel']
-    agg_df = df.groupby(by=grp_cols)[tcols].mean()
-    agg_df.reset_index(inplace=True)
-    for colname in ('run_num', 'Unnamed: 0', 'model'):
-        if colname in agg_df:
-            del agg_df[colname]
-    return agg_df
-
-
-# editseq_test = 'GCCTGGAGGTGTCTGGGTCCCTCCCCCACCCGACTACTTCACTCTCTGTCCTCTCTGCCCAGGAGCCCAGGATGTGCGAGTTCAAGTGCTACCCGA(G/C)GTGCGAGGCCAGCTCGGGGGCACCGTGGAGCTGCCGTGCCACCTGCTGCCACCTGTTCCTGGACTGTACATCTCCCTGGTGACCTGGCAGCGCCCAGATGCACCTGCGAACCACCAGAATGTGGCCGC'
+# editseq_test = 'TTTTGCCTGGAGGTGTCTGGGTCCCTCCCCCACCCGACTACTTCACTCTCTGTCCTCTCTGCCCAGGAGCCCAGGATGTGCGAGTTCAAGTGCTACCCGA(G/C)GTGCGAGGCCAGCTCGGGGGCACCGTGGAGCTGCCGTGCCACCTGCTGCCACCTGTTCCTGGACTGTACATCTCCCTGGTGACCTGGCAGCGCCCAGATGCACCTGCGAACCACCAGAATGTGGCCGC'
 
 def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries):
 
@@ -900,7 +734,6 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
 
     num_rows = len(df)
     seqnames_lst = []
-    models_lst = load_codonprime_model(run_ids = run_ids)
 
     for q_i in range(min(num_proc, num_rows)):
         # print('q_i:', q_i)
@@ -908,12 +741,13 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
         seqnames_lst.append(row['sequence_name'])
         print('processing sequence:', seqnames_lst[-1])
         q_process = create_q_process(dfrow=row,
-                                     models_list=models_lst,
+                                     run_ids=run_ids,
                                      queue=queue,
                                      pindx=q_i,
                                      pred_dir=pred_dir, 
                                      nicking=nicking, 
-                                     ngsprimer=ngsprimer)
+                                     ngsprimer=ngsprimer,
+                                     model_root_dir=model_root_dir)
         q_processes.append(q_process)
         spawn_q_process(q_process)
 
@@ -922,7 +756,7 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
     print("*"*25)
     for q_i in range(num_rows):
         join_q_process(q_processes[q_i])
-        released_proc_num, error_message = queue.get()
+        released_proc_num, error_message, early_exit = queue.get()
         if error_message:
             log_entries.append({'sequence_name': df.iloc[released_proc_num]['sequence_name'], 'editseq': df.iloc[released_proc_num]['editseq'], 'log': error_message})
         # print("released_process_num:", released_proc_num)
@@ -934,12 +768,13 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
             seqnames_lst.append(row['sequence_name'])
             print('processing sequence:', seqnames_lst[-1])
             q_process = create_q_process(dfrow=row, 
-                                         models_list=models_lst,
+                                         run_ids=run_ids,
                                          queue=queue,
                                          pindx=q_i_upd,
                                          pred_dir=pred_dir,
                                         nicking=nicking, 
-                                        ngsprimer=ngsprimer)
+                                        ngsprimer=ngsprimer,
+                                        model_root_dir=model_root_dir)
 
             q_processes.append(q_process)
             spawn_q_process(q_process)
@@ -949,10 +784,6 @@ def remove_col(df, colname):
     if colname in df:
         del df[colname]
         
-def get_cell_types():
-    return ['HEK', 'K562']
-
-
 def spawn_q_process(q_process):
     print(">>> spawning row computation process")
     q_process.start()
@@ -961,8 +792,8 @@ def join_q_process(q_process):
     q_process.join()
     print("<<< joined row computation process")
     
-def create_q_process(dfrow, models_list, queue, pindx, pred_dir, nicking, ngsprimer):
-    return mp.Process(target=pegRNAfinder, args=(dfrow, models_list, queue, pindx, pred_dir, nicking, ngsprimer))
+def create_q_process(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer, model_root_dir):
+    return mp.Process(target=pegRNAfinder, args=(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer, model_root_dir))
 
 def summarize_top_scoring(out_dir, summary_filename, cell_type, top_n):
     # take all the csv files in the out_dir, sort them by the CodonPrime score and take the top_n. Then store in summary_df
@@ -979,123 +810,90 @@ def summarize_top_scoring(out_dir, summary_filename, cell_type, top_n):
 if __name__ == "__main__":
     # Get the directory where the script is located
     script_dir = os.path.dirname(os.path.abspath(__file__))
+    model_root_dir = os.path.join(script_dir, 'trained_models')
 
     # Set default output and log directories
     default_predictions_dir = os.path.join(script_dir, 'predictions')
-
 
     parser = argparse.ArgumentParser(description="Running CodonPrime to design and predict codon-optimized pegRNAs.")
 
     subparser = parser.add_subparsers(dest='command')
     manual_m = subparser.add_parser('single')
-    batch_m  = subparser.add_parser('batch')
+    batch_m = subparser.add_parser('batch')
 
-    manual_m.add_argument("--sequence-name", type=str, help="Name of the sequence (i.e. unique id for the sequence)", required=True)
-    manual_m.add_argument("--sequence", type=str, help="Target sequence to edit (format: xxxxxxxxx(a/g)xxxxxxxxxx). Use quotation marks before and after the sequence.", required=True)
-    manual_m.add_argument("--use_5folds", action='store_true', help="Use all 5-folds trained models (and average output). Default is to use fold-1 model.")
-    manual_m.add_argument("--nicking", action='store_true', help="Additionally, design nicking guides for edit (PE3) with DeepSpCas9 prediction.")
-    manual_m.add_argument("--ngsprimer", action='store_true', help="Additionally, design NGS primers for edit based on Primer3 design.")
-    manual_m.add_argument("--output-dir", type=str, default=default_predictions_dir, help="Output directory where results are dumped on disk")
+    # ── Single Mode ──
+    manual_m.add_argument("--sequence-name", type=str, required=True,
+                          help="Name of the sequence (i.e. unique id for the sequence)")
+    manual_m.add_argument("--sequence", type=str, required=True,
+                          help="Target sequence to edit (format: xxxxxxxxx(a/g)xxxxxxxxxx)")
+    manual_m.add_argument("--use_5folds", action='store_true',
+                          help="Use all 5-folds trained models (and average output). Default is to use fold-1 model.")
+    manual_m.add_argument("--nicking", action='store_true',
+                          help="Additionally, design nicking guides for edit (PE3) with DeepSpCas9 prediction.")
+    manual_m.add_argument("--ngsprimer", action='store_true',
+                          help="Additionally, design NGS primers for edit based on Primer3 design.")
+    manual_m.add_argument("--output-dir", type=str, default=default_predictions_dir,
+                          help="Output directory where results are dumped on disk")
 
-    batch_m.add_argument("--input-fname", type=str, required=True, help="Input filename - name of csv file that has two columns {editseq, sequence_name}. See batch_template.csv in the ./input folder ")
-    batch_m.add_argument("--input-dir", type=str, default='./input', help="Input directory where the input csv file is found on disk")
-    batch_m.add_argument("--output-dir", type=str, default=default_predictions_dir, help="Output directory where results are dumped on disk")    
-    batch_m.add_argument("--use_5folds", action='store_true', help="Use all 5-folds trained models (and average output). Default is to use fold-1 model")
-    batch_m.add_argument("--nicking", action='store_true', help="Additionally, design nicking guides for edit (PE3) with DeepSpCas9 prediction.")
-    batch_m.add_argument("--ngsprimer", action='store_true', help="Additionally, design NGS primers for edit based on Primer3 design.")
-    batch_m.add_argument("--cores", type=int, default=0, help="Number of cores to use for multiprocessing. Default value uses 3 available cores. Maximum 3 cores to prevent memory issues.")
-    batch_m.add_argument("--summarize", type=str, help="Summarize the highest scoring pegRNA(s) of the batch run, based on CodonPrime score. Choose either 'HEK' or 'K562'.")
-    batch_m.add_argument("--summarize_number", type=int, default=3, help="Number of top scoring pegRNAs for each CodonPrime run, to be summarized in summary file. Default is 3.")
+    # ── Batch Mode ──
+    batch_m.add_argument("--input-fname", type=str, required=True,
+                         help="Input filename - a CSV with two columns: {editseq, sequence_name}")
+    batch_m.add_argument("--input-dir", type=str, default='./input',
+                         help="Directory containing the input CSV file")
+    batch_m.add_argument("--output-dir", type=str, default=default_predictions_dir,
+                         help="Output directory for prediction results")
+    batch_m.add_argument("--use_5folds", action='store_true',
+                         help="Use all 5-folds trained models (and average output). Default is fold-1 only.")
+    batch_m.add_argument("--nicking", action='store_true',
+                         help="Design nicking guides (PE3) with DeepSpCas9.")
+    batch_m.add_argument("--ngsprimer", action='store_true',
+                         help="Design NGS primers with Primer3.")
+    batch_m.add_argument("--cores", type=int, default=0,
+                         help="Number of cores for multiprocessing (max 3 to prevent memory issues)")
+    batch_m.add_argument("--summarize", action='store_true',
+                         help="Summarize the top-scoring pegRNAs (HEK only).")
+    batch_m.add_argument("--summarize_number", type=int, default=3,
+                         help="How many top-scoring pegRNAs to summarize per sequence (default=3)")
 
     args = parser.parse_args()
 
+    # ── SINGLE MODE ──
     if args.command == 'single':
-        print('Running in single mode:')
+        print('[CodonPrime] Running in SINGLE mode')
+
         df = pd.DataFrame({'sequence_name': [args.sequence_name], 'editseq': [args.sequence]})
-
         out_dir = Path(args.output_dir).resolve()
-        print('output directory:', out_dir)
+        print('Output directory:', out_dir)
 
-        if args.use_5folds:
-            run_ids = list(range(5))
-        else:
-            run_ids = [0]
-        
-        num_proc_arg = 1
-        
-        if args.nicking:
-            nicking=True
-        else:
-            nicking=False
-            
-        if args.ngsprimer:
-            ngsprimer=True
-        else:
-            ngsprimer=False
+        run_ids = list(range(5)) if args.use_5folds else [0]
         log_entries = []
+        run_processing_parallel(df, out_dir, 1, nicking=args.nicking,
+                                ngsprimer=args.ngsprimer, run_ids=run_ids, log_entries=log_entries)
 
-        run_processing_parallel(df, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries)
-
+    # ── BATCH MODE ──
     elif args.command == 'batch':
-        print('Running in batch mode:')
+        print('[CodonPrime] Running in BATCH mode')
 
         inp_dir = Path(args.input_dir).resolve()
         inp_fname = args.input_fname
-
         out_dir = Path(args.output_dir).resolve()
-        print('output directory:', out_dir)
+        print('Output directory:', out_dir)
 
-        if args.use_5folds:
-            run_ids = list(range(5))
-        else:
-            run_ids = [0]
-        
-        # max 3 cores to prevent memory issues
-        if args.cores:
-            num_proc_arg=args.cores
-            if num_proc_arg > 3:
-                num_proc_arg=3
-        else:
-            num_proc_arg=3
-            
-        if args.nicking:
-            nicking=True
-        else:
-            nicking=False
-            
-        if args.ngsprimer:
-            ngsprimer=True
-        else:
-            ngsprimer=False
+        run_ids = list(range(5)) if args.use_5folds else [0]
+        num_proc = min(args.cores if args.cores else 3, 3)
 
+        parallel_batch_analysis(inp_dir, inp_fname, out_dir, num_proc,
+                                nicking=args.nicking, ngsprimer=args.ngsprimer, run_ids=run_ids)
+
+        # ── Optional summarization ──
         if args.summarize:
-            if not args.summarize in ['HEK', 'K562']:
-                raise ValueError("Please specify either 'HEK' or 'K562' as argument for the summarization option.")
-            else:
-                # check whether any .csv files are present in the output directory. If yes, raise an error since otherwise existing .csv files will also be included in the summarization
-                if len([f for f in os.listdir(out_dir) if f.endswith('.csv')]) > 0:
-                    raise ValueError("Output directory is not empty. Please move or delete existing .csv files before running CodonPrime with the summarization option.")
-          
-        parallel_batch_analysis(inp_dir, inp_fname, out_dir, num_proc_arg, nicking, ngsprimer, run_ids=run_ids)
-
-        if args.summarize:  # only run summarization after batch processing
-            print(f'Summarizing the top {args.summarize_number} scoring pegRNAs of the batch run...')
-            # Get current date and time
+            print(f"[CodonPrime] Summarizing top {args.summarize_number} scoring pegRNAs (HEK only)...")
             current_time = time.strftime("%Y%m%d_%H%M")
+            summary_filename = f"{current_time}_summary_HEK_batch_summary.csv"
+            summarize_top_scoring(out_dir, summary_filename, celltype='HEK', top_n=args.summarize_number)
+            print(f"[CodonPrime] Summary written to: {summary_filename}")
 
-            if args.summarize == 'HEK':
-                # Create the log filename with date and time
-                summary_filename = f"{current_time}_summary_{args.summarize}_batch_summary.csv"
-                summarize_top_scoring(out_dir, summary_filename, 'HEK', args.summarize_number)
-            elif args.summarize == 'K562':
-                # Create the log filename with date and time
-                summary_filename = f"{current_time}_summary_{args.summarize}_batch_summary.csv"
-                summarize_top_scoring(out_dir, summary_filename, 'K562', args.summarize_number)
-            else:
-                print('Please specify either "HEK" or "K562" as argument for the summarization option.')
-                
-            print(f'Summarization completed! Summary file saved as {summary_filename} in the output directory.')
-        print('Batch processing completed!')
+        print("[CodonPrime] Batch processing complete!")
+
     else:
-
-        print('Please specify how to run CodonPrime ("single" or "batch") as argument after the script name.')
+        print('Please specify how to run CodonPrime: either "single" or "batch"')

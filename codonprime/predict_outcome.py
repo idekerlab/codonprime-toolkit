@@ -1,3 +1,14 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+
+CodonPrime model inference and data preparation.
+
+This module provides the end-to-end framework for running CodonPrime model
+inference — from feature extraction and sequence preprocessing to dataloader
+construction and prediction. It wraps model retrieval, configuration loading,
+and inference logic for both single-sequence and batch pegRNA prediction.
+"""
 import os
 import numpy as np
 import pandas as pd
@@ -17,9 +28,8 @@ from .utilities import *
 from .data_preprocess import Viz_PESeqs, check_editing_alignment_correctness
 from .run_workflow import build_codonPrime_model
 
-
 # ==========================
-#  Feature List for CodonPrime (XZ) – FIXED
+#  Feature List for CodonPrime – FIXED
 # ==========================
 
 seqfeat_xz = [
@@ -118,8 +128,9 @@ class CodonPrimeModel:
         for m, _ in models:
             m.type(fdtype).to(device)
             m.eval()
-
+            
         return models
+        
 
     def build_retrieve_models(self, model_dir: str):
         """
@@ -173,6 +184,7 @@ class CodonPrimeModel:
         df = self.seqfeat_extractor.add_gc_features(df)
         df = self.seqfeat_extractor.add_tm_features(df)
         df = self.seqfeat_extractor.add_spcas9_score(df)
+        df = self.seqfeat_extractor.add_Tm_Wallace(df)
 
         return df
 
@@ -290,6 +302,10 @@ class CodonPrimeModel:
     #  ENTRYPOINTS: DF → DATALOADER
     # ==========================
 
+    # ==========================
+    #  ENTRYPOINTS: DF → DATALOADER
+    # ==========================
+
     def prepare_data(self, df: pd.DataFrame, y_ref=None, batch_size: int = 500):
         """
         Use when df ALREADY has all required columns, including:
@@ -327,6 +343,21 @@ class CodonPrimeModel:
             y_ref=y_ref,
         )
 
+        # 🟢 DEBUG: Inspect one dtensor sample
+        print("\n--- Inspecting one sample from dtensor ---")
+        sample = dtensor[0]
+        print(f"Number of items in sample: {len(sample)}")
+        for i, item in enumerate(sample):
+            if torch.is_tensor(item):
+                print(f"  Item {i}: tensor, shape={tuple(item.shape)}, dtype={item.dtype}")
+            else:
+                print(f"  Item {i}: type={type(item)}, value={item}")
+
+        # Optionally verify seqlevel_feat tensor
+        print(f"seqlevel_feat shape: {dtensor.seqlevel_feat.shape}")
+        print(f"seqlevel_feat_colnames ({len(dtensor.seqlevel_feat_colnames)}): {dtensor.seqlevel_feat_colnames}\n")
+
+        # Continue with standard DataLoader creation
         dloader = self._construct_dloader(dtensor, batch_size)
         return dloader
 
@@ -380,13 +411,15 @@ class CodonPrimeModel:
         fdtype = self.fdtype
         models_dict = self.models_dict
         options = self.options
+        
 
         mask_gen = MaskGenerator()
         log1ptransform = options.get("log1ptransform", False)
+        cell_types = options.get("datasets_name", ["HEK"])
 
         # If config has target_names/target_outcome, use them; otherwise default to index 0
-        target_names = options.get("target_names", None)
-        target_outcome = options.get("target_outcome", None)
+        target_names = options.get("target_names", ['AAedit', 'NTedit'])
+        target_outcome = options.get("target_outcome", 'AAedit')
         if target_names is not None and target_outcome is not None and target_outcome in target_names:
             outcome_indx = target_names.index(target_outcome)
         else:
@@ -533,60 +566,57 @@ class CodonPrimeModel:
         # Decide prediction column name(s)
         if y_ref is None:
             if target_outcome is not None:
-                y_ref = [f"predicted_{target_outcome}"]
+                y_ref = [f"pred_{target_outcome}"]
             else:
-                y_ref = ["predicted_AAedit"]
+                y_ref = ["pred_AAedit"]
 
         if has_true:
             predictions_df = build_predictions_df(
                 all_ids,
                 all_true,
                 all_pred,
-                y_ref=y_ref,
+                y_ref_names=y_ref,
             )
         else:
             predictions_df = build_predictions_df(
                 all_ids,
                 None,
                 all_pred,
-                y_ref=y_ref,
+                y_ref_names=y_ref,
             )
 
         return predictions_df
 
-    def predict_from_dloader(self, dloader, model_dir: str, y_ref=None):
-        """
-        Convenience: load models from model_dir, then run prediction.
-        """
-        self.build_retrieve_models(model_dir)
-        return self._run_prediction(dloader, y_ref=y_ref)
 
-    def predict_from_loaded_model(self, dloader, y_ref=None):
+    def predict_from_dloader(self, dloader, model_dir, y_ref=None):
         """
-        Use already loaded models (build_retrieve_models called earlier).
+        Load models from `model_dir` and run prediction on a DataLoader.
+        Relies on self._run_prediction(dloader, y_ref).
         """
-        return self._run_prediction(dloader, y_ref=y_ref)
+        # Build + load models and set self.models_dict / self.options
+        self.build_retrieve_models(model_dir)
+
+        # Now _run_prediction can access self.models_dict and self.options
+        pred_df = self._run_prediction(dloader, y_ref=y_ref)
+        return pred_df
+        
+
+    def predict_from_dloader_using_loaded_models(self, dloader, models_dict, options=None, y_ref=None):
+        """
+        Run prediction using models_dict (and optionally options) that are
+        already loaded externally.
+        """
+        # Attach supplied models/options to self so _run_prediction can use them
+        self.models_dict = models_dict
+        if options is not None:
+            self.options = options
+
+        pred_df = self._run_prediction(dloader, y_ref=y_ref)
+        return pred_df
 
     # ==========================
     #  UTILS
     # ==========================
-
-    @staticmethod
-    def compute_avg_predictions(df: pd.DataFrame):
-        """
-        Average predictions over seq_id (and dataset_name if present).
-        """
-        grp_cols = ["seq_id"]
-        if "dataset_name" in df:
-            grp_cols.append("dataset_name")
-
-        agg_df = df.groupby(by=grp_cols).mean(numeric_only=True)
-        agg_df.reset_index(inplace=True)
-
-        for colname in ("run_num", "Unnamed: 0"):
-            if colname in agg_df:
-                del agg_df[colname]
-        return agg_df
 
     def visualize_seqs(self, df: pd.DataFrame, seqsids_lst):
         """

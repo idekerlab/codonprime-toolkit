@@ -1,3 +1,7 @@
+"""
+Author: Xiaoyu Zhao <xiz140@ucsd.edu>
+Created on: 2025-11-21
+"""
 import os
 from itertools import cycle
 import numpy as np
@@ -10,24 +14,32 @@ from .utilities import *
 from .data_preprocess import *
 from typing import Optional, List, Dict, Union
 
-class PEDataTensor(Dataset):
+import torch
+from torch.utils.data import Dataset
 
-    def __init__(self, 
-                 X_init_nucl, 
-                 X_init_proto, 
-                 X_init_pbs,
-                 X_init_rt,
-                 X_mut_nucl,
-                 X_mut_pbs,
-                 X_mut_rt,
-                 seqlevel_feat,
-                 seqlevel_feat_colnames,
-                 y_score, 
-                 x_init_len,
-                 x_mut_len,
-                 indx_seqid_map):
-        # B: batch elements; T: sequence length
-        # tensor.float32, (B, T), (sequence characters are mapped to 0-3) and 4 for padded characters
+class PEDataTensor(Dataset):
+    """
+    PyTorch dataset wrapper for CodonPrime model inputs.
+    Handles both training (with labels) and inference (without labels).
+    """
+
+    def __init__(
+        self,
+        X_init_nucl,
+        X_init_proto,
+        X_init_pbs,
+        X_init_rt,
+        X_mut_nucl,
+        X_mut_pbs,
+        X_mut_rt,
+        seqlevel_feat,
+        seqlevel_feat_colnames,
+        y_score,
+        x_init_len,
+        x_mut_len,
+        indx_seqid_map,
+    ):
+        # Store sequence tensors
         self.X_init_nucl = X_init_nucl
         self.X_init_proto = X_init_proto
         self.X_init_pbs = X_init_pbs
@@ -36,53 +48,65 @@ class PEDataTensor(Dataset):
         self.X_mut_nucl = X_mut_nucl
         self.X_mut_pbs = X_mut_pbs
         self.X_mut_rt = X_mut_rt
-        
+
+        # Sequence-level features
         self.seqlevel_feat = seqlevel_feat
-        self.seqlevel_feat_colnames = seqlevel_feat_colnames
-        # tensor.float32, (B, outcome_dim)
-        self.y_score = y_score  
-        # tensor.int32, (B,), (length of each sequence)
-        self.x_init_len = x_init_len 
-        self.x_mut_len = x_mut_len
-        # dictionary {indx:seq_id}
+        self.seqlevel_feat_colnames = seqlevel_feat_colnames  # keep for metadata
+
+        # Labels (may be None for inference)
+        self.y_score = y_score
+
+        # Sequence lengths
+        self.x_init_len = torch.tensor(x_init_len).long()
+        self.x_mut_len = torch.tensor(x_mut_len).long()
+
+        # ID mapping and sample count
         self.indx_seqid_map = indx_seqid_map
-        self.num_samples = self.X_init_nucl.size(0)  # int, number of sequences
-
-    def __getitem__(self, indx):
-        if self.y_score is None:
-            y_val = -1.
-        else:
-            y_val = self.y_score[indx]
-
-        # return(self.X_init_nucl[indx],
-        #        self.X_init_proto[indx],
-        #        self.X_init_pbs[indx],
-        #        self.X_init_rt[indx],
-        #        self.X_mut_nucl[indx],
-        #        self.X_mut_pbs[indx],
-        #        self.X_mut_rt[indx],
-        #        self.x_init_len[indx],
-        #        self.x_mut_len[indx],
-        #        y_val,
-        #        indx, 
-        #        self.indx_seqid_map[indx])
-        return(self.X_init_nucl[indx],
-               self.X_init_proto[indx],
-               self.X_init_pbs[indx],
-               self.X_init_rt[indx],
-               self.X_mut_nucl[indx],
-               self.X_mut_pbs[indx],
-               self.X_mut_rt[indx],
-               self.x_init_len[indx],
-               self.x_mut_len[indx],
-               self.seqlevel_feat[indx],
-               y_val,
-               indx, 
-               self.indx_seqid_map[indx])
-
+        self.seq_ids = list(indx_seqid_map.values())
+        self.num_samples = self.X_init_nucl.size(0)
 
     def __len__(self):
-        return(self.num_samples)
+        return self.num_samples
+
+    def __getitem__(self, idx):
+        """
+        Return tensors in the exact order CodonPrime expects:
+          - 11 items for inference (no y_score)
+          - 12 items for training (with y_score)
+        """
+        if self.y_score is not None:
+            # Training / evaluation mode (with labels)
+            return (
+                self.X_init_nucl[idx],
+                self.X_init_proto[idx],
+                self.X_init_pbs[idx],
+                self.X_init_rt[idx],
+                self.X_mut_nucl[idx],
+                self.X_mut_pbs[idx],
+                self.X_mut_rt[idx],
+                self.x_init_len[idx],
+                self.x_mut_len[idx],
+                self.seqlevel_feat[idx],
+                self.y_score[idx],
+                idx,  
+                self.seq_ids[idx],       # sequence ID for tracking
+            )
+        else:
+            # Inference mode (no labels)
+            return (
+                self.X_init_nucl[idx],
+                self.X_init_proto[idx],
+                self.X_init_pbs[idx],
+                self.X_init_rt[idx],
+                self.X_mut_nucl[idx],
+                self.X_mut_pbs[idx],
+                self.X_mut_rt[idx],
+                self.x_init_len[idx],
+                self.x_mut_len[idx],
+                self.seqlevel_feat[idx],
+                self.seq_ids[idx],       # sequence ID for tracking
+            )
+
 
 class PartitionDataTensor(Dataset):
 
@@ -300,9 +324,7 @@ def get_seqlevel_featnames(suffix='_norm', include_nan_flags=True):
     else:
         norm_colnames = [f'{fname}{suffix}' for fname in cont_colnames]
 
-    seqfeat_cols = [norm_colnames[0]] + \
-                   ['Correction_Deletion', 'Correction_Insertion', 'Correction_Replacement'] + \
-                   norm_colnames[1:]
+    seqfeat_cols = norm_colnames[0:]
 
     if include_nan_flags:
         seqfeat_cols += ['original_base_mt_nan', 'edited_base_mt_nan']
