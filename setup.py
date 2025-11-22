@@ -34,7 +34,17 @@ requirements = ['requests',
                 'numpy',
                 'swalign',
                 'lxml',
-                'pyyaml']
+                'pyyaml',
+                'pyarrow',
+                'genet',
+                'viennaRNA',
+                'scipy',
+                'prettytable',
+                'optuna',
+                'tqdm',
+                'torch',
+                'scikit-learn',
+                'matplotlib']
 
 setup_requirements = [ ] # not used
 
