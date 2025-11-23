@@ -44,7 +44,7 @@ import torch.multiprocessing as mp
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 # --- quick toggle: search-only mode (skip features/model) ---
 CP_SEARCH_ONLY = os.getenv("CP_SEARCH_ONLY", "0") == "1"
-CP_FEATURE_ONLY  = os.getenv("CP_FEATURE_ONLY", "0") == "1"    
+CP_FEATURE_ONLY  = os.getenv("CP_FEATURE_ONLY", "0") == "1"
 
 mp.set_start_method("spawn", force=True)
 import argparse
@@ -62,7 +62,7 @@ from .predict_outcome import CodonPrimeModel
 
 def primesequenceparsing(sequence: str) -> object:
     """
-    Function which takes target sequence with desired edit as input and 
+    Function which takes target sequence with desired edit as input and
     editing characteristics as output. Edit within brackets () and original
     equence separated by backslash from edited sequence: (A/G) == A to G mutation.
     Placeholder for deletions and insertions is '-'.
@@ -72,7 +72,7 @@ def primesequenceparsing(sequence: str) -> object:
     sequence : str
         Target sequence with desired edit in brackets ().
     """
-    
+
     sequence = sequence.replace('\n','')  # remove any spaces or linebreaks in input
     sequence = sequence.replace(' ','')
     sequence = sequence.upper()
@@ -239,7 +239,7 @@ class SeqFeatExtractor:
         df['PBSlength'] = df.PBS_rc.apply(len)
         df['extlength'] = df['RTlength'] + df['PBSlength']
         df['RToverhanglength'] =  df.RHA_rc.apply(len)
-        
+
         return df
 
     def add_poly_features(self, df):
@@ -248,7 +248,7 @@ class SeqFeatExtractor:
                 col = f"poly{base}_{region}"
                 df[col] = df.apply(lambda row: self.max_poly(row[region], base), axis=1)
         return df
-        
+
     def add_gc_features(self, df):
         df['nGC_PBS'] = df['PBS_rc'].apply(self.gc_count)
         df['nGC_RTT'] = df['RTT_rc'].apply(self.gc_count)
@@ -284,7 +284,7 @@ class SeqFeatExtractor:
         df['MFE_9'] = df['Extension'].apply(lambda s: self.calculate_mfe(self.scaffold + s))
         df['MFE_10'] = df.apply(lambda row: self.calculate_mfe(row['sgRNA'] + self.scaffold + row['Extension']), axis=1)
         return df
-        
+
 
     def add_Tm_Wallace(self, df):
         """
@@ -325,7 +325,7 @@ class SeqFeatExtractor:
             'original_base_mt_nan', 'edited_base_mt_nan'
         ]
         df[tm_cols] = df.apply(compute_tm_wallace, axis=1)
-        
+
         return df
 
 
@@ -415,7 +415,7 @@ def parallel_batch_analysis(inp_dir, inp_fname, out_dir, num_proc_arg, nicking, 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     log_dir = os.path.join(script_dir, 'log')
     os.makedirs(log_dir, exist_ok=True)
-    
+
     # Save the log file in the specified directory
     log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
 
@@ -576,17 +576,17 @@ def pegRNA_searching(
                     'Original_Sequence': original_seq,
                     'Edited_Sequence': edited_seq,
                     'Mutation_Type': mutation_type,
-                    
+
                     'Correction_Type': correction_type,
                     'Correction_Length': correction_length,
                     'Original_base': original_base,
                     'Edited_base': edited_base,
-                    
+
 
                     # windows + positions
                     'wide_initial_target': wide_initial_target,
                     'wide_mutated_target': wide_mutated_target,
-                    
+
                     'sgRNA': protospacer,
                     'PBS_rc':PBSseq,
                     'PBS': PBSrev,
@@ -596,7 +596,7 @@ def pegRNA_searching(
                     'RHA': RToverhang_rev[rto],
                     'Extension_rc': PBSseq + RTseq[rto],
                     'Extension': RTseq_rev[rto] + PBSrev,
-                                        
+
                     'Scaffold_Optimized': primescaffoldseq,
                     'pegRNA': pegRNA,
                     'Editor_Variant': variant,
@@ -605,7 +605,7 @@ def pegRNA_searching(
                     'PBSlocation': pbs_loc,
                     'RT_initial_location': RT_init_loc,
                     'RT_mutated_location': RT_mut_loc,
-                    
+
                     'Editing_Position': (editposition - (protospacer_end - 3)),  # relative to nick site
                     'deepeditposition': deepeditposition,
                     'deepeditposition_lst': deepeditlist,
@@ -696,7 +696,7 @@ def pegRNAfinder(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer,mode
         #feat_df.to_csv(os.path.join(pred_dir, f"{name}_pegRNA_full_features.csv"), index=False)
 
         # ── Early exit path for quick test ──────────────
-        if CP_FEATURE_ONLY:    
+        if CP_FEATURE_ONLY:
             early_exit = True
             print("[pegRNAfinder] FEATURE_ONLY=1 → stopping after featurecomputing")
             return  # <-- nothing below runs in this function; finally will still execute
@@ -720,7 +720,8 @@ def pegRNAfinder(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer,mode
 
 # editseq_test = 'TTTTGCCTGGAGGTGTCTGGGTCCCTCCCCCACCCGACTACTTCACTCTCTGTCCTCTCTGCCCAGGAGCCCAGGATGTGCGAGTTCAAGTGCTACCCGA(G/C)GTGCGAGGCCAGCTCGGGGGCACCGTGGAGCTGCCGTGCCACCTGCTGCCACCTGTTCCTGGACTGTACATCTCCCTGGTGACCTGGCAGCGCCCAGATGCACCTGCGAACCACCAGAATGTGGCCGC'
 
-def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries):
+def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries,
+                            model_root_dir=None):
 
     queue = mp.Queue()
     q_processes = []
@@ -744,8 +745,8 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
                                      run_ids=run_ids,
                                      queue=queue,
                                      pindx=q_i,
-                                     pred_dir=pred_dir, 
-                                     nicking=nicking, 
+                                     pred_dir=pred_dir,
+                                     nicking=nicking,
                                      ngsprimer=ngsprimer,
                                      model_root_dir=model_root_dir)
         q_processes.append(q_process)
@@ -767,12 +768,12 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
             row = df.iloc[q_i_upd]
             seqnames_lst.append(row['sequence_name'])
             print('processing sequence:', seqnames_lst[-1])
-            q_process = create_q_process(dfrow=row, 
+            q_process = create_q_process(dfrow=row,
                                          run_ids=run_ids,
                                          queue=queue,
                                          pindx=q_i_upd,
                                          pred_dir=pred_dir,
-                                        nicking=nicking, 
+                                        nicking=nicking,
                                         ngsprimer=ngsprimer,
                                         model_root_dir=model_root_dir)
 
@@ -783,15 +784,15 @@ def run_processing_parallel(df, pred_dir, num_proc_arg, nicking, ngsprimer, run_
 def remove_col(df, colname):
     if colname in df:
         del df[colname]
-        
+
 def spawn_q_process(q_process):
     print(">>> spawning row computation process")
     q_process.start()
-    
+
 def join_q_process(q_process):
     q_process.join()
     print("<<< joined row computation process")
-    
+
 def create_q_process(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer, model_root_dir):
     return mp.Process(target=pegRNAfinder, args=(dfrow, run_ids, queue, pindx, pred_dir, nicking, ngsprimer, model_root_dir))
 

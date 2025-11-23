@@ -23,4 +23,4 @@ class TestCodonprime(unittest.TestCase):
         """Tear down test fixtures, if any."""
 
     def test_fake_test(self):
-        self.assertEquals(1, 1)
+        self.assertEqual(1, 1)
