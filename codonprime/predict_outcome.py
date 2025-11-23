@@ -20,7 +20,7 @@ from tqdm import tqdm
 
 from .data_preprocess import PESeqProcessor, SeqFeatExtractor
 from .dataset import create_datatensor, SeqFeatNormalizer, ConcatDataLoaders
-from .transformer.transformer import Transformer_Net
+from .transformer import Transformer_Net
 from .model import AnnotEmbeder_InitSeq, AnnotEmbeder_MutSeq, FeatureEmbAttention, \
                    MLPEmbedder, MLPDecoder, MaskGenerator
 from .hyperparam import *
@@ -128,9 +128,9 @@ class CodonPrimeModel:
         for m, _ in models:
             m.type(fdtype).to(device)
             m.eval()
-            
+
         return models
-        
+
 
     def build_retrieve_models(self, model_dir: str):
         """
@@ -411,7 +411,7 @@ class CodonPrimeModel:
         fdtype = self.fdtype
         models_dict = self.models_dict
         options = self.options
-        
+
 
         mask_gen = MaskGenerator()
         log1ptransform = options.get("log1ptransform", False)
@@ -599,7 +599,7 @@ class CodonPrimeModel:
         # Now _run_prediction can access self.models_dict and self.options
         pred_df = self._run_prediction(dloader, y_ref=y_ref)
         return pred_df
-        
+
 
     def predict_from_dloader_using_loaded_models(self, dloader, models_dict, options=None, y_ref=None):
         """
