@@ -146,7 +146,7 @@ def _get_core_count() -> int:
     return max(cpu_count, max_num_cores)
 
 def design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=0,
+                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
                      model_root_dir=None):
 
     if num_proc_arg is None:
@@ -254,7 +254,7 @@ def main(ap,args=None) :
                          out_dir=out_dir,
                          nicking=True,
                          ngsprimer=False,
-                         run_ids=0,
+                         run_ids=[0,],
                          model_root_dir=ns.get('model_root_dir')
                          )
 
