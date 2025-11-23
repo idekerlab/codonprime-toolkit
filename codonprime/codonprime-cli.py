@@ -56,6 +56,11 @@ mutex_grp.add_argument('--imports',
                        action='store_true',
                        help="do nothing (for debugging)")
 
+mutex_grp.add_argument('--create_blastdb',
+                       action='store',
+                       help="Downloads and creates blast database, requires internet"
+                            "and makeblastdb to be installed in system")
+
 
 ap.add_argument('--output',
                 action='store',
@@ -105,6 +110,8 @@ ap.add_argument('--data',
                 # in CodonPrime/data
                 bash setup_data.sh && python package_gff.py
                 """)
+ap.add_argument('--model_root_dir', action='store',
+                help='Directory where trained models in run#/ folders exist')
 
 ap.add_argument("--cores",
                 type=int,
@@ -139,7 +146,8 @@ def _get_core_count() -> int:
     return max(cpu_count, max_num_cores)
 
 def design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=0):
+                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=0,
+                     model_root_dir=None):
 
     if num_proc_arg is None:
         num_proc_arg = _get_core_count()
@@ -154,7 +162,7 @@ def design_and_score(batchsequencedf,out_dir='.',
                 try:
                     # make sequence_name column to string even if there are only numbers
                     batchsequencedf['sequence_name'] = batchsequencedf['sequence_name'].astype(str)
-                    pegrna_design.run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries)
+                    pegrna_design.run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries, model_root_dir)
                 except Exception as e:
                     print(f"Exception: {e}")
                     print('***\n Error :( Check your input format is compatible with CodonPrime! ')
@@ -218,7 +226,7 @@ def main(ap,args=None) :
                 contexts=ppp.get_single_local(identifier,
                                               site,
                                               installed,
-                                              reference=ns.get('name','_'.join([identifier,str(site),str(installed)])),
+                                              reference=ns.get('name','_'.join([identifier,str(site),str(installed)]))
                                               )
 
         elif ns.get('cosmic') :
@@ -247,6 +255,7 @@ def main(ap,args=None) :
                          nicking=True,
                          ngsprimer=False,
                          run_ids=0,
+                         model_root_dir=ns.get('model_root_dir')
                          )
 
 
