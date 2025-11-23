@@ -119,7 +119,7 @@ class TestLocal(unittest.TestCase) :
         ctxts=ppp.get_multiple_local(os.path.join(DATA,'demo_braf.txt'))
         import pandas as pd
         df=pd.DataFrame([ c[-1] for c in ctxts ])
-        self.assertGreater(df.design_type.eq('Strict').sum(),df.reference.nunique()//2)
+        self.assertGreater(df.design_type.eq('Strict').sum(),df.AA_reference.nunique()//2)
 
 if __name__ == '__main__' : 
     unittest.main(verbosity=2,failfast=True,catchbreak=True)

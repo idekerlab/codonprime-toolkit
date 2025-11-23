@@ -28,10 +28,14 @@ ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
                                   open_gap_score=-3,
                                   extend_gap_score=-1,
                                   mode='global',
-                                  target_left_gap_score=-10,
-                                  target_right_gap_score=-10,
-                                  query_left_gap_score=-0,
-                                  query_right_gap_score=-0)
+                                  left_insertion_score=-10,
+                                  right_insertion_score=-10,
+                                  left_deletion_score=-0,
+                                  right_deletion_score=-0)
+                                 #target_left_gap_score=-10,
+                                 #target_right_gap_score=-10,
+                                 #query_left_gap_score=-0,
+                                 #query_right_gap_score=-0)
 Entrez.email='zimbardo@stanford.edu'
 codon_chart={
   "A": ("GCT", "GCC", "GCA", "GCG"),
@@ -403,7 +407,12 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
 
     is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
 
-    return [ (v.to_context(realhs),v.to_dict() | { 'design_type' : 'Flex' if is_flex(v) else 'Strict', 'reference' : base_reference+'_'+'{:0>3}'.format(e) }) for e,v in enumerate(sorted(varstack)) ]
+    return [ (v.to_context(realhs),
+              v.to_dict() | {
+                  'design_type' : 'Flex' if is_flex(v) else 'Strict',
+                  'AA_reference' : base_reference ,
+                  'NT_reference' : base_reference+'_'+'{:0>3}'.format(e) 
+                  }) for e,v in enumerate(sorted(varstack)) ]
 
 def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
 
@@ -515,8 +524,8 @@ def get_multiple_local(file,blastdb_path=None) :
         raise ValueError('The following columns were not found in tabular input : {}'.format(repr(coldiff)))
 
     #1 make sure the identifiers are protein accs
-    if 'name' not in df.columns : 
-        df['name']=df.identifier.astype(str)+'_'+df.site.astype(str)+'_'+df.installed.astype(str)
+    if 'reference' not in df.columns : 
+        df['reference']=df.identifier.astype(str)+'_'+df.site.astype(str)+'_'+df.installed.astype(str)
 
     if 'nt_original' not in df.columns : 
         df['nt_original']=""
@@ -555,11 +564,9 @@ def get_multiple_local(file,blastdb_path=None) :
 
     for n in necessaries : 
         save_hs(n,'/tmp/'+n['name']+'.pickle')
-        # note that n['name'] above is a HybridSequence name, while
-        # r['name'] below is a variant name
 
 
-    jobs=[ (r.site,r.installed,r.identifier,r['name'],r.nt_original,r.nt_installed) for x,r in df.iterrows()]
+    jobs=[ (r.site,r.installed,r.identifier,r['reference'],r.nt_original,r.nt_installed) for x,r in df.iterrows()]
 
     procs=len(os.sched_getaffinity(0))
     with mp.Pool(processes=procs) as p : 

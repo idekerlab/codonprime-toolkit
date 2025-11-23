@@ -39,7 +39,7 @@ mutex_grp.add_argument('--tabular','-t',
                                 Flex- and Strict-codon pegRNAs. The script WILL NOT validate nt_original if provided in error,
                                 in the future, it will print a warning if the columns are provided but no 'Strict' designs are detected.
 
-                            - name : reference name for pegRNA
+                            - reference : reference for amino acid mutation in pegRNA data table
                             """
                        )
 mutex_grp.add_argument('--clinvar',
@@ -84,11 +84,11 @@ ap.add_argument('--nt_installed',
                     in the future, it will print a warning if the arguments are provided but no 'Strict' designs are detected."""
                 )
 
-ap.add_argument('--name',
+ap.add_argument('--reference',
                 action='store',
                 type=str,
                 required=False,
-                help="PegRNA name, intended to be human-readable. Procedurally generated if not supplied by this argument.")
+                help="AA mutation name, intended to be human-readable. Procedurally generated if not supplied by this argument.")
 
 ap.add_argument('--blastdb',
                 action='store',
@@ -211,14 +211,14 @@ def main(ap,args=None) :
                         identifier,
                         site,
                         installed,
-                        reference=ns.get('name','_'.join([identifier,str(site),str(installed)])),
+                        reference=ns.get('reference','_'.join([identifier,str(site),str(installed)])),
                         )
 
             else :
                 contexts=ppp.get_single_local(identifier,
                                               site,
                                               installed,
-                                              reference=ns.get('name','_'.join([identifier,str(site),str(installed)])),
+                                              reference=ns.get('reference','_'.join([identifier,str(site),str(installed)])),
                                               )
 
         elif ns.get('cosmic') :
@@ -235,7 +235,7 @@ def main(ap,args=None) :
         else :
             raise ValueError('How did this even happen?')
 
-        cframe=pd.DataFrame(data=[ c[1] for c in contexts ]).rename(columns={ 'reference' : 'sequence_name' })
+        cframe=pd.DataFrame(data=[ c[1] for c in contexts ]).rename(columns={ 'NT_reference' : 'sequence_name' })
         cframe['editseq']=[ c[0] for c in contexts ]
 
         out_dir=ns.get('output','.')
