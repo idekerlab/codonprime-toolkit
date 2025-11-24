@@ -132,16 +132,20 @@ options:
                         mapped to MANE transcript/protein isoforms.
   --tabular TABULAR, -t TABULAR
                         File name for batch mutation input. The file must be tab-separated text, with case-insensitive
-                        column headers on the first row. Column headers MUST include: - site : integer amino-acid
-                        residue to be mutated - installed : single-letter amino acid symbol to be installed at the
-                        site - identifier : acceptable identifiers (see "--identifier"). Whichever form of identifier
-                        is chosen, it must be consistent throughout the column. Column headers MAY include: -
-                        nt_original : original nucleotide sequence spanning the intended substitution - nt_installed :
-                        substituted nucleotide sequence spanning the intended substitution The above two headers must
-                        be both be included or omitted. They are used for the detection of Flex- and Strict-codon
-                        pegRNAs. The script WILL NOT validate nt_original if provided in error, in the future, it will
-                        print a warning if the columns are provided but no 'Strict' designs are detected. - reference
-                        : reference for amino acid mutation in pegRNA data table
+                        column headers on the first row. Column headers MUST include:
+                        * site : integer amino-acid residue to be mutated 
+                        * installed : single-letter amino acid symbol to be installed at the site 
+                        * identifier : acceptable identifiers (see "--identifier"). Whichever form of identifier
+                        is chosen, it must be consistent throughout the column.
+                        Column headers MAY include:
+                        * nt_original : original nucleotide sequence spanning the intended substitution 
+                        * nt_installed : substituted nucleotide sequence spanning the intended substitution.
+                        The above two headers must be both be included or omitted. They are used for the detection of 
+                        Flex- and Strict-codon pegRNAs. The script WILL NOT validate nt_original if provided in error, 
+                        in the future, it will print a warning if the columns are provided but no 'Strict' designs are 
+                        detected.
+                        * reference : reference for amino acid mutation in pegRNA data table
+
   --clinvar CLINVAR     Clinvar identifier, either long identifier (e.g. NM_000410.4(HFE):c.845G>A (p.Cys282Tyr)),
                         Variation ID, (e.g. 9), or accession (e.g. VCV000000009.137)
   --cosmic COSMIC       COSMIC accession (e.g. COSV55497419)
