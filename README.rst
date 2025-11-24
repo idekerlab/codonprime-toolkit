@@ -37,12 +37,21 @@ Dependencies
 * `swalign <https://pypi.org/project/swalign>`__
 * `lxml <https://pypi.org/project/lxml>`__
 * `pyyaml <https://pypi.org/project/pyyaml>`__
+* `genet <https://pypi.org/project/genet>`__
+* `viennaRNA <https://pypi.org/project/viennaRNA>`__
+* `scipy <https://pypi.org/project/scipy>`__
+* `prettytable <https://pypi.org/project/prettytable>`__
+* `optuna <https://pypi.org/project/optuna>`__
+* `tqdm <https://pypi.org/project/tqdm>`__
+* `torch <https://pypi.org/project/torch>`__
+* `scikit-learn <https://pypi.org/project/scikit>`__
+* `matplotlib <https://pypi.org/project/matplotlib>`__
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
 Compatibility
 -------------
 
-* Python 3.8+
+* Python 3.10
 
 Installation
 ------------
@@ -50,20 +59,43 @@ Installation
 .. code-block::
 
    git clone https://github.com/idekerlab/codonprime
-   cd codonprime
+   cd CodonPrime
    pip install -r requirements_dev.txt
    make install
 
-
-Run **make** command with no arguments to see other build/deploy options including creation of Docker image
-
-.. code-block::
-
-   make
-
-Output:
+After this point, you can run CodonPrime in `remote` mode, which will fetch
+relevant sequence data from NCBI. It is **highly** recommended that you run
+the following : 
 
 .. code-block::
+   cd data
+   bash setup_data.sh
+   python package_gff.py
+   cd ..
+
+The above code will download the current NCBI human genome build and annotations,
+and build a matching BLAST database. It will also package relevant annotations
+in a lightweight fashion for fast access. The whole process should not take more
+than a few minutes. After successful completion
+Should you wish, you can remove ``GRCh38_latest_genomic.fna.gz`` and ``GRCh38_latest_genomic.gff.gz`` without consequence.
+
+If you opt **not** to do so, any commands will require remote retrieval from NCBI,
+and tabular input will not function (although it is planned).
+
+.. note:: 
+   No support for non-human organisms so far.
+
+
+
+.. Run **make** command with no arguments to see other build/deploy options including creation of Docker image
+
+    .. code-block::
+
+       make
+
+    Output:
+
+    .. code-block::
 
    clean                remove all build, test, coverage and Python artifacts
    clean-build          remove build artifacts
