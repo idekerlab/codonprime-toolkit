@@ -98,7 +98,6 @@ def c6(df) :
 FEATURE_TYPES=( 'exon','mRNA','gene','CDS' )
 
 def shabti(chunk) :
-    print("shabti chunk", len(chunk), flush=True)
     chunk=chunker(chunk.query('feature in @FEATURE_TYPES'))
     return tuple([chunk.query('feature == @f') for f in FEATURE_TYPES])
 

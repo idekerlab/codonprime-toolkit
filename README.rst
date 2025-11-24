@@ -37,12 +37,21 @@ Dependencies
 * `swalign <https://pypi.org/project/swalign>`__
 * `lxml <https://pypi.org/project/lxml>`__
 * `pyyaml <https://pypi.org/project/pyyaml>`__
+* `genet <https://pypi.org/project/genet>`__
+* `viennaRNA <https://pypi.org/project/viennaRNA>`__
+* `scipy <https://pypi.org/project/scipy>`__
+* `prettytable <https://pypi.org/project/prettytable>`__
+* `optuna <https://pypi.org/project/optuna>`__
+* `tqdm <https://pypi.org/project/tqdm>`__
+* `torch <https://pypi.org/project/torch>`__
+* `scikit-learn <https://pypi.org/project/scikit>`__
+* `matplotlib <https://pypi.org/project/matplotlib>`__
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
 Compatibility
 -------------
 
-* Python 3.8+
+* Python 3.10
 
 Installation
 ------------
@@ -50,20 +59,43 @@ Installation
 .. code-block::
 
    git clone https://github.com/idekerlab/codonprime
-   cd codonprime
+   cd CodonPrime
    pip install -r requirements_dev.txt
    make install
 
-
-Run **make** command with no arguments to see other build/deploy options including creation of Docker image
-
-.. code-block::
-
-   make
-
-Output:
+After this point, you can run CodonPrime in ``remote`` mode, which will fetch
+relevant sequence data from NCBI. However, it is **highly** recommended that you run
+the following to setup local sequence retrieval: 
 
 .. code-block::
+   cd data
+   bash setup_data.sh
+   python package_gff.py
+   cd ..
+
+The above code will download the current NCBI human genome build and annotations,
+and build a matching BLAST database. It will also package relevant annotations
+in a lightweight fashion for fast access. The whole process should not take more
+than a few minutes. After successful completion
+Should you wish, you can remove ``GRCh38_latest_genomic.fna.gz`` and ``GRCh38_latest_genomic.gff.gz`` without consequence.
+
+If you opt **not** to do so, any commands will require remote retrieval from NCBI,
+and tabular input will not function (although it is planned).
+
+.. note:: 
+   No support for non-human organisms so far.
+
+
+
+.. Run **make** command with no arguments to see other build/deploy options including creation of Docker image
+
+    .. code-block::
+
+       make
+
+    Output:
+
+    .. code-block::
 
    clean                remove all build, test, coverage and Python artifacts
    clean-build          remove build artifacts
@@ -84,8 +116,68 @@ Output:
 
 Usage
 -----
+usage: codonprime-cli [-h]
+                      (--identifier IDENTIFIER | --tabular TABULAR | --clinvar CLINVAR | --cosmic COSMIC | --imports | --create_blastdb CREATE_BLASTDB)
+                      [--output OUTPUT] [--site SITE] [--installed INSTALLED] [--nt_original NT_ORIGINAL]
+                      [--nt_installed NT_INSTALLED] [--reference REFERENCE] [--blastdb BLASTDB] [--data DATA]
+                      [--model_root_dir MODEL_ROOT_DIR] [--cores CORES] [--nicking]
 
-For information invoke :code:`codonprime-cli.py -h`
+pegRNA design and efficiency prediction
+
+options:
+  -h, --help            show this help message and exit
+  --identifier IDENTIFIER, -i IDENTIFIER
+                        Identifier of target gene or protein. Accepted identifiers are GeneID (integer), HUGO Gene
+                        Symbol, Protein accession (e.g. NP_), RNA accession (e.g. NM_). Gene-level identifiers will be
+                        mapped to MANE transcript/protein isoforms.
+  --tabular TABULAR, -t TABULAR
+                        File name for batch mutation input. The file must be tab-separated text, with case-insensitive
+                        column headers on the first row. Column headers MUST include: - site : integer amino-acid
+                        residue to be mutated - installed : single-letter amino acid symbol to be installed at the
+                        site - identifier : acceptable identifiers (see "--identifier"). Whichever form of identifier
+                        is chosen, it must be consistent throughout the column. Column headers MAY include: -
+                        nt_original : original nucleotide sequence spanning the intended substitution - nt_installed :
+                        substituted nucleotide sequence spanning the intended substitution The above two headers must
+                        be both be included or omitted. They are used for the detection of Flex- and Strict-codon
+                        pegRNAs. The script WILL NOT validate nt_original if provided in error, in the future, it will
+                        print a warning if the columns are provided but no 'Strict' designs are detected. - reference
+                        : reference for amino acid mutation in pegRNA data table
+  --clinvar CLINVAR     Clinvar identifier, either long identifier (e.g. NM_000410.4(HFE):c.845G>A (p.Cys282Tyr)),
+                        Variation ID, (e.g. 9), or accession (e.g. VCV000000009.137)
+  --cosmic COSMIC       COSMIC accession (e.g. COSV55497419)
+  --imports             do nothing (for debugging)
+  --create_blastdb CREATE_BLASTDB
+                        Downloads and creates blast database, requires internetand makeblastdb to be installed in
+                        system
+  --output OUTPUT       Directory containing output.
+  --site SITE, -s SITE  integer amino-acid residue to be mutated. Ignored if --tabular is provided.
+  --installed INSTALLED, -n INSTALLED
+                        single-letter amino acid symbol to be installed at the site. Ignored if --tabular is provided.
+  --nt_original NT_ORIGINAL
+                        original nucleotide sequence spanning the intended substitution.
+  --nt_installed NT_INSTALLED
+                        substituted nucleotide sequence spanning the intended substitution The above two options must
+                        be both be included or omitted. They are used for the detection of Flex- and Strict-codon
+                        pegRNAs. The script WILL NOT validate nt_original if provided in error, in the future, it will
+                        print a warning if the arguments are provided but no 'Strict' designs are detected.
+  --reference REFERENCE
+                        AA mutation name, intended to be human-readable. Procedurally generated if not supplied by
+                        this argument.
+  --blastdb BLASTDB     File path accessed by blastdbcmd, used for batch input. Providing "remote" will use remote
+                        fetchers (generally slower)
+  --data DATA           File path for data. It should probably have everything generated by # in CodonPrime/data bash
+                        setup_data.sh && python package_gff.py
+  --model_root_dir MODEL_ROOT_DIR
+                        Directory where trained models in run#/ folders exist
+  --cores CORES         Number of cores to use for multiprocessing. Default value uses 3 available cores. Recommend no
+                        more than 3 to prevent memory issues.
+  --nicking             Additionally, design nicking guides for edit (PE3) with DeepSpCas9 prediction.
+
+Here is among the simplest possible invocations for a single variant : 
+
+:: 
+    codonprime-cli.py --identifier NM_004985 --site 12 --installed V
+
 
 **Example usage**
 
