@@ -65,7 +65,7 @@ mutex_grp.add_argument('--create_blastdb',
 ap.add_argument('--output',
                 action='store',
                 type=str,
-                default='.',
+                default='./output',
                 help="Directory containing output.")
 
 ap.add_argument('--site','-s',
@@ -111,11 +111,12 @@ ap.add_argument('--data',
                 bash setup_data.sh && python package_gff.py
                 """)
 ap.add_argument('--model_root_dir', action='store',
-                help='Directory where trained models in run#/ folders exist')
+                help='Directory where trained models in run#/ folders exist',
+                default=os.path.abspath(os.path.join(os.path.split(__file__)[0],'../trained_models/exp_2025-11-20_23-00-00/train_val',)))
 
 ap.add_argument("--cores",
                 type=int,
-                default=0,
+                default=3,
                 help="""Number of cores to use for multiprocessing.
                 Default value uses 3 available cores.
                 Recommend no more than 3 to prevent memory issues."""
@@ -144,6 +145,59 @@ def _get_core_count() -> int:
         if not isinstance(cpu_count, int):
             cpu_count = max_num_cores
     return max(cpu_count, max_num_cores)
+
+def _bsdfiter(df) : 
+    for i in range(df.shape[0]) :
+        yield df.iloc[i]
+
+#RESUME
+def _pes_closure(dfrow,run_ids,inQ) : 
+    from codonprime import pegrna_design
+    return pegrna_design.pegRNAfinder(
+            dfrow,
+            run_ids,
+
+            editor='PE2-NGG',
+            PBSlength_variants=pegrna_design.PBSlengthrange,
+            windowsize=pegrna_design.windowsize_max,
+            RTseqoverhang_variants=pegrna_design.RToverhanglengthrange,
+            )
+
+
+def _working_design_and_score(batchsequencedf,out_dir='.',
+                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
+                     model_root_dir=None) : 
+    if num_proc_arg is None:
+        num_proc_arg = _get_core_count()
+
+    from codonprime import pegrna_design
+    import multiprocessing as mp
+
+    with mp.Pool(processes=num_proc_arg) as p : 
+        # name, raw_df, nick_df
+        peg_search_out=p.map(_pes_closure,_bsdfiter(batchsequencedf))
+
+    raws=list()
+    nicks=list()
+    names=list()
+
+    for _name,_raw_df,_nick_df in peg_search_out : 
+        raws.append(_raw_df.assign(peg_search_name=_name))
+        nicks.append(_nick_df)
+
+    raw_df=pd.concat(raws,axis=0).reset_index(drop=True)
+    feat_df=pegrna_design.compute_pegRNA_features(raw_df)
+
+    pred_df=pegrna_design.model_predicting(
+            peg_df=feat_df,
+            run_ids=run_ids,
+            model_root_dir=model_root_dir,
+            )
+
+    #pred_df.to_csv(os.path.join(out_dir, f"{name}_pegRNA_full_predictions.csv"), index=False)
+    #pred_df.to_csv(os.path.join(out_dir, f"pegRNA_full_predictions.csv"), index=False)
+    #return pred_df
+
 
 def design_and_score(batchsequencedf,out_dir='.',
                      num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
@@ -250,7 +304,7 @@ def main(ap,args=None) :
         os.makedirs(out_dir,exist_ok=True)
 
         design_and_score(cframe,
-                         num_proc_arg=ns.get('cores'),
+                         num_proc_arg=ns.get('cores',3),
                          out_dir=out_dir,
                          nicking=True,
                          ngsprimer=False,
