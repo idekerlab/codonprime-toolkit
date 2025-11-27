@@ -262,7 +262,7 @@ def main(ap,args=None) :
     if not os.path.isdir(ppp.DATA_PATH) : 
         raise FileNotFoundError("{} is not a directory.".format(ns['data']))
 
-    if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') : 
+    if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') and not ns['blastdb'].lower() == 'remote' : 
         raise FileNotFoundError("{} is not a valid BLAST database prefix.".format(ns['blastdb']))
 
     
