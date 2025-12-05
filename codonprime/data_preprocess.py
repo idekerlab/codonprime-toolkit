@@ -452,8 +452,9 @@ class PESeqProcessor:
         for colname in [init_seq_colname, mut_seq_colname]:
             df[colname] = df[colname].str.upper()
         # align sequences
-        tqdm.pandas(desc='aligning sequences')
-        a_df = df.groupby(by=['seq_id']).progress_apply(align_wt_mut_seqs_manual)
+        #tqdm.pandas(desc='aligning sequences')
+        #a_df = df.groupby(by=['seq_id']).progress_apply(align_wt_mut_seqs_manual)
+        a_df = df.groupby(by=['seq_id']).apply(align_wt_mut_seqs_manual)
         a_df.reset_index(inplace=True, drop=True)
         r_df = pd.merge(left = df,
                         right = a_df[['seq_id', 'wide_initial_target_align', 
@@ -489,7 +490,8 @@ class PESeqProcessor:
         # initial Insertion
         # mutated Deletion
 
-        for colname in tqdm(tcols, total=len(tcols), desc='marking annotations'):
+        #for colname in tqdm(tcols, total=len(tcols), desc='marking annotations'):
+        for colname in tcols:
 
             range_df = df[colname].apply(parse_range)
             start_pos = range_df.apply(lambda x: x[0])
@@ -554,7 +556,8 @@ class PESeqProcessor:
 
         tcolnames = ['Protos', 'PBS', 'RT_init', 'RT_mut']
 
-        for colname in tqdm(tcolnames, total=len(tcolnames), desc='creating annotation matrices'):
+        #for colname in tqdm(tcolnames, total=len(tcolnames), desc='creating annotation matrices'):
+        for colname in tcolnames:
 
             start_pos = data_df[f'start_{colname}']
             stop_pos =  data_df[f'end_{colname}']
@@ -568,7 +571,8 @@ class PESeqProcessor:
                 start_ewindow = data_df[f'start_EWindow_{suffix}']
                 stop_ewindow  = data_df[f'end_EWindow_{suffix}']
 
-                for i in tqdm(range(num_seqs), total=num_seqs, desc=f'adding annotation for {colname}'):
+                #for i in tqdm(range(num_seqs), total=num_seqs, desc=f'adding annotation for {colname}'):
+                for i in range(num_seqs) : 
                     r = start_pos[i]
                     c = stop_pos[i]
                     e = start_ewindow[i]
@@ -577,7 +581,8 @@ class PESeqProcessor:
                     arr[i, e:s] = align_symbol
                     arr[i, s:c] = 1
             else:
-                for i in tqdm(range(num_seqs), total=num_seqs, desc=f'adding annotation for {colname}'):
+                #for i in tqdm(range(num_seqs), total=num_seqs, desc=f'adding annotation for {colname}'):
+                for i in range(num_seqs):
                     r = start_pos[i]
                     c = stop_pos[i]
                     arr[i, r:c] = 1
@@ -652,18 +657,18 @@ class PESeqProcessor:
         tdf = self.add_seq_annotations(tdf, max_num_cols, align_symbol)
         proc_init_df, proc_mut_df = self.split_matrices(tdf, max_num_cols)
 
-        tqdm._instances.clear()
-        pbar = tqdm(total=4)
+        #tqdm._instances.clear()
+        #pbar = tqdm(total=4)
         # adds the letter and encoding of the letter columns i.e. B0 .. BMaxNum, L0 .. LMaxNum, 
         init_df, num_init_cols = self.process_perbase_df(tdf, seqid_colname, f'{init_seq_colname}_align')
-        pbar.update(1)
+        #pbar.update(1)
         mut_df, num_mut_cols = self.process_perbase_df(tdf, seqid_colname, f'{mut_seq_colname}_align')
-        pbar.update(2)
+        #pbar.update(2)
         proc_seq_init_df = pd.concat([proc_init_df, init_df], axis=1)
-        pbar.update(3)
+        #pbar.update(3)
         proc_seq_mut_df = pd.concat([proc_mut_df, mut_df], axis=1)
-        pbar.update(4)
-        pbar.close()
+        #pbar.update(4)
+        #pbar.close()
         self.validate_df(proc_seq_init_df)
         self.validate_df(proc_seq_mut_df)  
 
@@ -679,12 +684,12 @@ class PESeqProcessor:
             seq_colname: string, column name of the target sequence (wild-type or mutated)
                     
         """
-        pbar = tqdm(total=4)
+        #pbar = tqdm(total=4)
 
         baseseq_df = df[seq_colname].apply(get_char)
         num_cols = baseseq_df.shape[1]
         baseseq_df.columns = [f'B{i}' for  i in range(0, num_cols)]
-        pbar.update(2)
+        #pbar.update(2)
 
         baseseq_letters_df = baseseq_df.copy()
         baseseq_letters_df.columns = [f'L{i}' for  i in range(0, num_cols)]
@@ -694,14 +699,14 @@ class PESeqProcessor:
         # replace Na in case of unequal length sequences
         baseseq_df = baseseq_df.fillna(5)
         baseseq_letters_df = baseseq_letters_df.fillna('N')
-        pbar.update(3)
+        #pbar.update(3)
 
         base_df = pd.concat([df[[seqid_colname, seq_colname]],
                             baseseq_letters_df,
                             baseseq_df], axis=1)
         base_df.reset_index(inplace=True, drop=True)
-        pbar.update(4)
-        pbar.close()
+        #pbar.update(4)
+        #pbar.close()
         return base_df, num_cols
     
       
@@ -951,7 +956,8 @@ def validate_df(df):
 
 def check_editing_alignment_correctness(df, correction_len_colname='Correction_Length'):
     viol_seqs = []
-    for gr_id, gr in tqdm(df.groupby(by=['seq_id'])):
+    #for gr_id, gr in tqdm(df.groupby(by=['seq_id'])):
+    for gr_id, gr in df.groupby(by=['seq_id']):
         sdf = gr.squeeze()
         correction_type = sdf['Correction_Type']
         correction_len =  sdf[correction_len_colname]

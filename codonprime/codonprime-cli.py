@@ -6,7 +6,10 @@ import sys
 import os
 import time
 import pandas as pd
+from tqdm.auto import tqdm
 from codonprime import pypegpermuter as ppp
+from codonprime import pegrna_design
+__spec__=None # IPython compatibility
 
 ap=argparse.ArgumentParser(
         prog='codonprime-cli',
@@ -151,11 +154,9 @@ def _bsdfiter(df,nicking,) :
     for i in range(df.shape[0]) :
         yield df.iloc[i],nicking
 
-#RESUME
 def _pes_closure(argtup) : 
     dfrow,nicking=argtup
-    from codonprime import pegrna_design
-    return pegrna_design.pegRNA_searching(
+    name,pegdf,nicking=pegrna_design.pegRNA_searching(
             dfrow,
             editor='PE2-NGG',
             PBSlength_variants=pegrna_design.PBSlengthrange,
@@ -164,8 +165,28 @@ def _pes_closure(argtup) :
             include_nicking=nicking
             )
 
+    pegdf['peg_search_name']=name
+    if nicking.shape[0] > 0 : 
+        nicking['peg_search_name']=name
 
-def _working_design_and_score(batchsequencedf,out_dir='.',
+    pegdf=pegrna_design.compute_pegRNA_features(pegdf)
+    return pegdf,nicking
+
+def _pred_iter(raws,run_ids,model_root_dir) : 
+
+    for feat_df in raws:
+        yield(dict(
+                    peg_df=feat_df,
+                    run_ids=run_ids,
+                    model_root_dir=model_root_dir,
+                    ))
+
+def _pred_closure(argdict) : 
+    return pegrna_design.model_predicting(**argdict)
+            
+
+
+def design_and_score(batchsequencedf,out_dir='.',
                      num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
                      model_root_dir=None) : 
     if num_proc_arg is None:
@@ -176,31 +197,34 @@ def _working_design_and_score(batchsequencedf,out_dir='.',
 
     with mp.Pool(processes=num_proc_arg) as p : 
         # name, raw_df, nick_df
-        peg_search_out=p.map(_pes_closure,_bsdfiter(batchsequencedf,nicking))
+        peg_search_out=p.imap_unordered(_pes_closure,_bsdfiter(batchsequencedf,nicking))
+        outsizes=list()
+        raws=list()
+        nicks=list()
+        for _raw_df,_nick_df in tqdm(peg_search_out,total=batchsequencedf.shape[0],desc='Designing pegRNAs...') : 
+            raws.append(_raw_df)
+            outsizes.append(_raw_df.shape[0])
+            nicks.append(_nick_df)
 
-    raws=list()
-    nicks=list()
-    names=list()
+        print(pd.Series(outsizes).value_counts())
+        rowct=sum(outsizes)
+        wbar=tqdm(total=rowct,desc='Scoring...')
 
-    for _name,_raw_df,_nick_df in peg_search_out : 
-        raws.append(_raw_df.assign(peg_search_name=_name))
-        nicks.append(_nick_df)
-
-    raw_df=pd.concat(raws,axis=0).reset_index(drop=True)
-    feat_df=pegrna_design.compute_pegRNA_features(raw_df)
-
-    pred_df=pegrna_design.model_predicting(
-            peg_df=feat_df,
-            run_ids=run_ids,
-            model_root_dir=model_root_dir,
-            )
-
-    #pred_df.to_csv(os.path.join(out_dir, f"{name}_pegRNA_full_predictions.csv"), index=False)
-    #pred_df.to_csv(os.path.join(out_dir, f"pegRNA_full_predictions.csv"), index=False)
-    #return pred_df
+        predchunx=list()
+        for pred in p.imap_unordered(_pred_closure,_pred_iter(raws,run_ids=run_ids,model_root_dir=model_root_dir)) : 
+            predchunx.append(pred)
+            wbar.update(pred.shape[0])
+        wbar.close()
 
 
-def design_and_score(batchsequencedf,out_dir='.',
+    pred_df=pd.concat(predchunx,axis=0).reset_index(drop=True)
+    pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
+    nick_df=pd.concat(nicks,axis=0).reset_index(drop=True)
+    nick_df.to_csv(os.path.join(out_dir, "nicking_guides.csv"), index=False)
+    return pred_df
+
+
+def _legacy_design_and_score(batchsequencedf,out_dir='.',
                      num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
                      model_root_dir=None):
 

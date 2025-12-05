@@ -17,6 +17,8 @@ import hashlib
 import swalign
 import gzip
 import pickle
+import time
+import http 
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
 BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data/blastdb/hg38"))
@@ -36,7 +38,7 @@ ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
                                  #target_right_gap_score=-10,
                                  #query_left_gap_score=-0,
                                  #query_right_gap_score=-0)
-Entrez.email='zimbardo@stanford.edu'
+Entrez.email='armitage@miskatonic.edu'
 codon_chart={
   "A": ("GCT", "GCC", "GCA", "GCG"),
   "C": ("TGT", "TGC"),
@@ -143,13 +145,14 @@ def smells_like_clinvar_accession(identifier) :
     if str(identifier).startswith('VCV') : return True
     return False
 
-def eid_from_symbol(symbol) : 
-    searchresult=Entrez.read(
-        Entrez.esearch(
-            db='gene',
-            retmax=1,
-            term=symbol+'[symbol] 9606[TaxID]',
-            ))
+def remote_eid_from_symbol(symbol) : 
+    esr=Entrez.esearch(
+                db='gene',
+                retmax=1,
+                term=symbol+'[symbol] 9606[TaxID]',
+                )
+    time.sleep(1e-2)
+    searchresult=Entrez.read(esr)
     eid=searchresult['IdList'][0]
     try :
         int(eid)
@@ -157,19 +160,24 @@ def eid_from_symbol(symbol) :
         raise ValueError('Symbol {} could not be converted into Entrez Gene ID'.format(symbol))
     return eid
 
-def xscript_to_protein_remote(xscript_acc) : 
-        linkresult=Entrez.read(
-                Entrez.elink(
-                    db='protein',
-                        dbfrom='nuccore',
-                        id=xscript_acc,
-                        retmode='xml',
-                        idtype='acc',
-                        linkname='nuccore_protein'
-                )
-                )
-        prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
-        return prot_acc
+def remote_xscript_to_protein(xscript_acc) : 
+    try: 
+        esr=Entrez.elink(
+            db='protein',
+                dbfrom='nuccore',
+                id=xscript_acc,
+                retmode='xml',
+                idtype='acc',
+                linkname='nuccore_protein'
+        )
+    except (RuntimeError,Entrez.URLError) as e : 
+        raise e("Connection issue with NCBI for {}".format(xscript_acc))
+
+    time.sleep(1e-2)
+    linkresult=Entrez.read(esr)
+
+    prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+    return prot_acc
 
 def _dtint(arg) : 
     try :
@@ -189,14 +197,13 @@ def validate_dest(dest) :
     return dest in codon_chart.keys()
 
 
-def gene_to_mane_remote(gene_identifier) : 
+def remote_gene_to_mane(gene_identifier) : 
         if _dtint(gene_identifier) : 
             geneid=gene_identifier
         else: 
-            geneid=eid_from_symbol(gene_identifier)
+            geneid=remote_eid_from_symbol(gene_identifier)
 
-        linkresult=Entrez.read(
-                Entrez.elink(
+        esr=Entrez.elink(
                         db='protein',
                         dbfrom='gene',
                         id=str(geneid),
@@ -205,7 +212,10 @@ def gene_to_mane_remote(gene_identifier) :
                         term=' "MANE Select"[keyword]',
                         linkname='gene_protein_refseq'
                     )
-                )
+
+        time.sleep(1e-2)
+        linkresult=Entrez.read(esr)
+
         prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
         return prot_acc
 
@@ -234,28 +244,38 @@ def extract_symbol(featdict) :
     return 'no_symbol'
 
 
-def protein_to_refseqgene_remote(protein_acc) :
-        linkresult=Entrez.read(
-                        Entrez.elink(
-                                  db='nuccore',
-                                  dbfrom='protein',
-                                  id=protein_acc,
-                                  retmode='xml',
-                                  idtype='acc',
-                                  term=' RefSeqGene[keyword]'))
-        refseqgene_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
-        return refseqgene_acc.split('.')
+def remote_protein_to_refseqgene(protein_acc) :
+    try: 
+        esr=Entrez.elink(
+                  db='nuccore',
+                  dbfrom='protein',
+                  id=protein_acc,
+                  retmode='xml',
+                  idtype='acc',
+                  term='RefSeqGene[keyword]')
+    except (RuntimeError,Entrez.URLError) as e : 
+        raise e("Connection issue with NCBI for {}".format(protein_acc))
+        
+    time.sleep(1e-2)
+    linkresult=Entrez.read(esr)
+
+    refseqgene_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+    return refseqgene_acc.split('.')
 
 
 def get_refseqgene_record(rsg_acc) : 
-    return Entrez.read(
-                Entrez.efetch(
-                    db='nuccore',
-                    id=rsg_acc,
-                    idtype='acc',
-                    rettype='gb',
-                    retmode='xml',
-                ))[0]
+    try : 
+        efr=Entrez.efetch(
+                        db='nuccore',
+                        id=rsg_acc,
+                        idtype='acc',
+                        rettype='gb',
+                        retmode='xml',
+                    )
+    except (RuntimeError,Entrez.URLError) as e : 
+        raise e("Connection issue with NCBI for {}".format(rsg_acc))
+    time.sleep(1e-2)
+    return Entrez.read(efr)[0]
 
 def extract_necessaries_from_rsg_record(rsg,acc) :
 
@@ -321,20 +341,24 @@ def from_clinvar_xml(identifier) :
     h=Entrez.efetch(db='clinvar',id=use_identifier,retmode='xml',idtype='acc',rettype='vcv')
     x=etree.parse(h)
     vararch=x.findall('.//VariationArchive')[0]
-    return parse_variant_name(vararch.attrib['VariationName'])
+    return parse_clinvar_long(vararch.attrib['VariationName'])
 
-def parse_variant_name(clinvar_variant_name) : 
+def parse_clinvar_long(clinvar_variant_name) : 
     transcript=clinvar_variant_name.split('.')[0] # will be versionless
     protchange=clinvar_variant_name.split('p.')[-1][:-1]
     start_aa=aa_symbol_convert.get(protchange[:3],'UNK_AA')
     installed_aa=aa_symbol_convert.get(protchange[-3:],'UNK_AA')
     res_no=protchange[3:-3]
 
-    return (transcript,res_no,installed_aa)
+    nt_original,nt_installed=parse_cds_change(clinvar_variant_name)
+
+    import re
+
+    return (transcript,res_no,installed_aa,nt_original,nt_installed)
 
 def get_from_clinvar(clinvar_identifier) : 
     if smells_like_transcript_accession(clinvar_identifier) : 
-        return get_single_remote(*parse_variant_name(clinvar_identifier))
+        return get_single_remote(*parse_clinvar_long(clinvar_identifier))
     return get_single_remote(*from_clinvar_xml(clinvar_identifier))
 
 def parse_cosmic_mutation_aa(cosmic_mutation_aa) :
@@ -345,7 +369,14 @@ def parse_cosmic_mutation_aa(cosmic_mutation_aa) :
     res_no=protchange[1:-1]
 
     return (res_no,installed_aa)
-    
+
+def parse_cds_change(cds_change) :
+
+    m=re.search('c\.[0-9]+([ACGT]+)>([ACGT]+)',cds_change)
+    if m is None : 
+        raise ValueError('Unable to extract nucleotides from CDS (long-style) {}'.format(cds_change))
+    nt_original,nt_installed=m.groups()
+    return nt_original,nt_installed
 
 import requests
 def get_from_cosmic(cosmic_identifier) :
@@ -355,21 +386,23 @@ def get_from_cosmic(cosmic_identifier) :
                 'terms'   : cosmic_identifier,
                 'sf'      : 'GenomicMutationID',
                 'df'      : COSMIC_DF,
-                'grchv'   : 37,
+                'grchv'   : 38, #NOTE
                 'maxList' : 500,
                 })
     cosmic_resp_j=json.loads(cosmic_resp.content.decode())
     cosmic_goods=dict(zip(COSMIC_DF.split(','),cosmic_resp_j[-1][0]))
     xid=_versionless(cosmic_goods['AccessionNumber'])
     res_no,installed_aa=parse_cosmic_mutation_aa(cosmic_goods['MutationAA'])
+    nt_original,nt_installed=parse_cds_change(cosmic_goods['MutationCDS'])
 
-    esearch_results=Entrez.read(
-            Entrez.esearch(
+    esr=Entrez.esearch(
                 db='protein',
                 term='{} AND RefSeq'.format(xid),
                 retmode='xml',
                 idtype='acc',
-    ))
+    )
+    time.sleep(1e-2)
+    esearch_results=Entrez.read(esr)
 
     protein_id=esearch_results['IdList'][0]
 
@@ -379,11 +412,11 @@ def core_remote_retrieval(identifier,res_number,dest_aa) :
     if smells_like_protein_accession(identifier) : 
         acc=_versionless(identifier) 
     elif smells_like_transcript_accession(identifier) : 
-        acc=_versionless(xscript_to_protein_remote(_versionless(identifier)))
+        acc=_versionless(remote_xscript_to_protein(_versionless(identifier)))
     else : 
-        acc=_versionless(gene_to_mane_remote(identifier))
+        acc=_versionless(remote_gene_to_mane(identifier))
 
-    rsg_acc=protein_to_refseqgene_remote(acc)
+    rsg_acc=remote_protein_to_refseqgene(acc)
     rsg=get_refseqgene_record(rsg_acc)
     guts=extract_necessaries_from_rsg_record(rsg,acc)
     return guts
@@ -414,14 +447,14 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                   'NT_reference' : base_reference+'_'+'{:0>3}'.format(e) 
                   }) for e,v in enumerate(sorted(varstack)) ]
 
-def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
+def get_single_remote(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None) : 
 
     guts=core_remote_retrieval(identifier,res_number,dest_aa)
     hs=HybridSequence(**guts)
     cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
     return cgs
 
-def get_single_local(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
+def get_single_local(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None) : 
     guts=core_local_retrieval_single(identifier,res_number,dest_aa)
     hs=HybridSequence(**guts)
     cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
@@ -509,8 +542,10 @@ def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=None) :
     blastout=run(['blastdbcmd','-entry_batch','/tmp/blastjob.txt','-db',blastdb_path,'-outfmt','%f','-out','/tmp/blastout'],
                  capture_output=True)
     from Bio import SeqIO
-    seqs=SeqIO.parse('/tmp/blastout',format='fasta')
-    seq_strs=[ str(s.seq) for s in seqs ]
+    with open('/tmp/blastout') as f : 
+        seqs=SeqIO.parse(f,format='fasta')
+        seq_strs=[ str(s.seq) for s in seqs ]
+
     if len(seq_strs) == 0 : 
         raise ValueError(blastout.stderr)
 

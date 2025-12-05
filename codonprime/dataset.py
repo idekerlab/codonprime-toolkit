@@ -169,7 +169,7 @@ class SeqFeatNormalizer:
         normalize_opt: str = 'standardize',
         suffix: str = '_norm'
     ) -> List[str]:
-        print(f'--- Using {normalize_opt} normalization ---')
+        #print(f'--- Using {normalize_opt} normalization ---')
 
         scaler_cls = {
             'standardize': StandardScaler,
@@ -179,14 +179,14 @@ class SeqFeatNormalizer:
 
         if scaler_cls is None:
             if normalize_opt == 'none':
-                print('--- No normalization ---')
+                #print('--- No normalization ---')
                 return self.use_raw_cont_cols(df, suffix='_raw')
             raise ValueError(f"Unknown normalization option: {normalize_opt}")
 
         normed_cols = []
         valid_cols = [col for col in self.feature_list if col in df.columns]
         if not valid_cols:
-            print("Warning: No valid columns found in the DataFrame to normalize.")
+            #print("Warning: No valid columns found in the DataFrame to normalize.")
             return normed_cols
 
         scaler_key = "_".join(valid_cols)
@@ -271,13 +271,13 @@ class MinMaxNormalizer:
 
     def normalize_cont_cols(self, df, normalize_opt = 'max', suffix=''):
         if normalize_opt == 'max':
-            print('--- max normalization ---')
+            #print('--- max normalization ---')
             return self.normalize_cont_cols_max(df, suffix=suffix)
         elif normalize_opt == 'minmax':
-            print('--- minmax normalization ---')
+            #print('--- minmax normalization ---')
             return self.normalize_cont_cols_minmax(df, suffix=suffix)
         elif normalize_opt == 'standardize':
-            print('--- standardized normalization ---')
+            #print('--- standardized normalization ---')
             return self.normalize_cont_cols_meanstd(df, suffix=suffix)
         
     def normalize_cont_cols_meanstd(self, df, suffix=''):
@@ -339,7 +339,7 @@ def create_datatensor(data_df, proc_seq_init_df, num_init_cols,  proc_seq_mut_df
         data_df: pandas.DataFrame, dataset
     """
     
-    print('--- create_datatensor ---')
+    #print('--- create_datatensor ---')
 
     lower_thr = 0
     upper_thr = 150      #    A  C  T  G  -  N
@@ -455,7 +455,8 @@ def create_datatensor(data_df, proc_seq_init_df, num_init_cols,  proc_seq_mut_df
         X_mut_pbs = extend_matrix(X_mut_pbs, ext_mat_shape, blank_pbs_annot_token)
         X_mut_rt = extend_matrix(X_mut_rt, ext_mat_shape, blank_annot_token)
     else:
-        print('--- aligned initial and mutated sequences ---')
+        #print('--- aligned initial and mutated sequences ---')
+        pass
 
     seq_ids = data_df['seq_id'].values
     indx_seqid_map = {i:seq_ids[i] for i in range(len(seq_ids))}
@@ -958,13 +959,13 @@ class TrainingDataWrapper:
 
 
     def process_df(self, df, normalizer_fn=MinMaxNormalizer):
-        print('--- processing input data frame ---')
+        #print('--- processing input data frame ---')
         df = df.copy().reset_index(drop=True)
         pe_seq_processor = PESeqProcessor()
 
         # One-hot encode correction types if not present
         if 'correction_type_categ' not in df:
-            print('--- creating correction type categories ---')
+            #print('--- creating correction type categories ---')
             correction_categs = ['Deletion', 'Insertion', 'Replacement']
             df['correction_type_categ'] = pd.Categorical(df['Correction_Type'], categories=correction_categs)
             correction_type_df = pd.get_dummies(df['correction_type_categ'], prefix='Correction', prefix_sep='_')
@@ -972,7 +973,7 @@ class TrainingDataWrapper:
 
         # Assign sequence IDs if missing
         if 'seq_id' not in df:
-            print('--- creating seq_id ---')
+            #print('--- creating seq_id ---')
             df['seq_id'] = [f'seq_{i}' for i in range(df.shape[0])]
 
         # Align wide sequences
