@@ -154,8 +154,8 @@ for sp in [ap_direct,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
 
     sp.add_argument('--chunksize',
                     action='store',
-                    default=10000,
-                    help="Frame chunking size. For debugging/optimization purposes.")
+                    default=100,
+                    help="Frame chunking size ( by # of contexts). For debugging/optimization purposes.")
 
 
     sp.add_argument('--model_root_dir', action='store',
@@ -207,9 +207,19 @@ import pandas as pd
 from tqdm.auto import tqdm
 from codonprime import pegrna_design
 
-def bsdfiter(df,nicking,) : 
-    for i in range(df.shape[0]) :
-        yield df.iloc[i],nicking
+
+def ctxtiter(contexts,chunksize) : 
+    nchunx=len(contexts)//chunksize+1*( (len(contexts) % chunksize) > 0 )
+    for c in range(nchunks) : 
+        these_contexts=contexts[c*chunksize:(c+1)*chunksize]
+        batchsequencedf=pd.DataFrame(data=[ c[1] for c in these_contexts ]).rename(columns={ 'NT_reference' : 'sequence_name' })
+        batchsequencedf['editseq']=[ c[0] for c in these_contexts ]
+        yield batchsequencedf
+
+def bsdfiter(df,nicking) : 
+    #for i in range(df.shape[0]) :
+    for t in df.itertuples() :
+        yield t._asdict(),nicking
 
 def pes_closure(argtup) : 
     dfrow,nicking=argtup
@@ -223,11 +233,32 @@ def pes_closure(argtup) :
             )
 
     pegdf['peg_search_name']=name
+    pegdf['AA_reference']=dfrow['AA_reference']
+    pegdf['nt_start']=dfrow['nt_start']
+    pegdf['design_type']=dfrow['design_type']
     if nicking.shape[0] > 0 : 
         nicking['peg_search_name']=name
 
     #pegdf=pegrna_design.compute_pegRNA_features(pegdf)
     return pegdf,nicking
+
+
+def model_input_handler(contexts,fQ,chunksize,nicking) :
+    for batchsequencedf in ctxtiter(contexts,chunksize) : 
+        raws=list()
+        if nicking : nicks=list()
+        for pes_args in bsdfiter(batchsequencedf,nicking) : 
+            subraw,subnick=pes_closure(pes_args)
+            raws.append(raws)
+            fQ.put(
+                    pegrna_design.compute_pegRNA_features(
+                        pd.concat(raws,axis=0).reset_index(drop=True),
+                        )
+                    )
+            if nicking :
+                nick_counter=0
+                nf.to_csv('/tmp/nicking_part_{:0>5d}.csv')
+                nick_counter +=1 
 
 def pred_iter(raws,run_ids,model_root_dir) : 
 
@@ -238,99 +269,129 @@ def pred_iter(raws,run_ids,model_root_dir) :
                     model_root_dir=model_root_dir,
                     ))
 
-def pred_closure(argdict) : 
-    return pegrna_design.model_predicting(**argdict)
+def pred_closure(inQ,outQ) : 
+    while True : 
+        argdict=inQ.get()
+        if argdict is None : 
+            return
+        else : 
+            outQ.put(pegrna_design.model_predicting(**argdict))
 
 
-def design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
-                     model_root_dir=None) : 
-    if num_proc_arg is None:
-        num_proc_arg = _get_core_count()
+from codonprime.predict_outcome import CodonPrimeModel
+from codonprime.utilities import get_device
 
-    from codonprime import pegrna_design
-    import multiprocessing as mp
+def model_pred_handler(inQ,outQ,run_ids,model_root_dir) : 
 
-    with mp.Pool(processes=num_proc_arg) as p : 
-        # name, raw_df, nick_df
-        peg_search_out=p.imap_unordered(pes_closure,bsdfiter(batchsequencedf,nicking))
-        outsizes=list()
-        raws=list()
-        nicks=list()
-        for _raw_df,_nick_df in tqdm(peg_search_out,total=batchsequencedf.shape[0],desc='Designing pegRNAs...') : 
-            raws.append(_raw_df)
-            outsizes.append(_raw_df.shape[0])
-            nicks.append(_nick_df)
+    #NOTE this is going to just use the first run_id
 
-        # next up -- parallelizing feature extraction
-        #print(pd.Series(outsizes).value_counts())
-        rowct=sum(outsizes)
-        wbar=tqdm(total=rowct,desc='Scoring...')
+    codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
+    codonprime_model.build_retrieve_models(os.path.join(model_root_dir,'run_{}'.format(run_ids[0])))
+    while True : 
+        peg_df=inQ.get()
+        if peg_df is None :
+            return
+        if peg_df.empty:
+            outQ.put(peg_df)
+            continue
 
-        predchunx=list()
-        for pred in p.imap_unordered(pred_closure,pred_iter(raws,run_ids=run_ids,model_root_dir=model_root_dir)) : 
-            predchunx.append(pred)
-            wbar.update(pred.shape[0])
-        wbar.close()
+        dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
+        pred_df = codonprime_model._run_prediction(dloader,y_ref=['AAedit'])
+
+        avg_preds = all_preds.groupby("seq_id", as_index=False).mean(numeric_only=True)
+        pred_out = pd.merge(peg_df, avg_preds, on="seq_id", how="left")
+
+        outQ.put(pred_out)
+
+#   def design_and_score(batchsequencedf,out_dir='.',
+#                        num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
+#                        model_root_dir=None) : 
+#       if num_proc_arg is None:
+#           num_proc_arg = _get_core_count()
+
+#       from codonprime import pegrna_design
+#       import multiprocessing as mp
+
+#       with mp.Pool(processes=num_proc_arg) as p : 
+#           # name, raw_df, nick_df
+#           peg_search_out=p.imap_unordered(pes_closure,bsdfiter(batchsequencedf,nicking))
+#           outsizes=list()
+#           raws=list()
+#           nicks=list()
+#           for _raw_df,_nick_df in tqdm(peg_search_out,total=batchsequencedf.shape[0],desc='Designing pegRNAs...') : 
+#               raws.append(_raw_df)
+#               outsizes.append(_raw_df.shape[0])
+#               nicks.append(_nick_df)
+
+#           # next up -- parallelizing feature extraction
+#           #print(pd.Series(outsizes).value_counts())
+#           rowct=sum(outsizes)
+#           wbar=tqdm(total=rowct,desc='Scoring...')
+
+#           predchunx=list()
+#           for pred in p.imap_unordered(pred_closure,pred_iter(raws,run_ids=run_ids,model_root_dir=model_root_dir)) : 
+#               predchunx.append(pred)
+#               wbar.update(pred.shape[0])
+#           wbar.close()
 
 
-    pred_df=pd.concat(predchunx,axis=0).reset_index(drop=True)
-    pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
-    nick_df=pd.concat(nicks,axis=0).reset_index(drop=True)
-    nick_df.to_csv(os.path.join(out_dir, "nicking_guides.csv"), index=False)
-    return pred_df
+#       pred_df=pd.concat(predchunx,axis=0).reset_index(drop=True)
+#       pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
+#       nick_df=pd.concat(nicks,axis=0).reset_index(drop=True)
+#       nick_df.to_csv(os.path.join(out_dir, "nicking_guides.csv"), index=False)
+#       return pred_df
 
 
-def _legacy_design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
-                     model_root_dir=None):
+#   def _legacy_design_and_score(batchsequencedf,out_dir='.',
+#                        num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
+#                        model_root_dir=None):
 
-    if num_proc_arg is None:
-        num_proc_arg = _get_core_count()
+#       if num_proc_arg is None:
+#           num_proc_arg = _get_core_count()
 
-    from codonprime import pegrna_design
-    """Perform pegRNA predictions in batch-mode."""
-    log_entries = []
-    if 'editseq' in batchsequencedf:
-        if 'sequence_name' in batchsequencedf:
-            if len(batchsequencedf.sequence_name.unique()) == len(batchsequencedf.sequence_name):
-                print(f'... Designing pegRNAs for {len(batchsequencedf)} sequences ...')
-                try:
-                    # make sequence_name column to string even if there are only numbers
-                    batchsequencedf['sequence_name'] = batchsequencedf['sequence_name'].astype(str)
-                    pegrna_design.run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries, model_root_dir)
-                except Exception as e:
-                    print(f"Exception: {e}")
-                    print('***\n Error :( Check your input format is compatible with CodonPrime! ')
-                    for _, row in batchsequencedf.iterrows():
-                        log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': str(e)})
-            else:
-                print('Please check your input-file! (Column "sequence_name" is not unique.)')
-                # Log error for unique names
-                for _, row in batchsequencedf.iterrows():
-                    log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': 'At least one sequence_name in input batch file is not unique. Prediction aborted.'})
-        else:
-            print('Please check your input-file! (Missing "sequence_name" column.)')
-            # Log error for missing sequence_name column
-            for _, row in batchsequencedf.iterrows():
-                log_entries.append({'sequence_name': 'Missing "sequence_name" column.', 'editseq': row['editseq'], 'log': 'Missing "sequence_name" column.'})
+#       from codonprime import pegrna_design
+#       """Perform pegRNA predictions in batch-mode."""
+#       log_entries = []
+#       if 'editseq' in batchsequencedf:
+#           if 'sequence_name' in batchsequencedf:
+#               if len(batchsequencedf.sequence_name.unique()) == len(batchsequencedf.sequence_name):
+#                   print(f'... Designing pegRNAs for {len(batchsequencedf)} sequences ...')
+#                   try:
+#                       # make sequence_name column to string even if there are only numbers
+#                       batchsequencedf['sequence_name'] = batchsequencedf['sequence_name'].astype(str)
+#                       pegrna_design.run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries, model_root_dir)
+#                   except Exception as e:
+#                       print(f"Exception: {e}")
+#                       print('***\n Error :( Check your input format is compatible with CodonPrime! ')
+#                       for _, row in batchsequencedf.iterrows():
+#                           log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': str(e)})
+#               else:
+#                   print('Please check your input-file! (Column "sequence_name" is not unique.)')
+#                   # Log error for unique names
+#                   for _, row in batchsequencedf.iterrows():
+#                       log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': 'At least one sequence_name in input batch file is not unique. Prediction aborted.'})
+#           else:
+#               print('Please check your input-file! (Missing "sequence_name" column.)')
+#               # Log error for missing sequence_name column
+#               for _, row in batchsequencedf.iterrows():
+#                   log_entries.append({'sequence_name': 'Missing "sequence_name" column.', 'editseq': row['editseq'], 'log': 'Missing "sequence_name" column.'})
 
-    else:
-        print('Please check your input-file! (Missing "editseq" column.)')
-        # Log error for missing editseq column
-        for _, row in batchsequencedf.iterrows():
-            log_entries.append({'sequence_name': row['sequence_name'], 'editseq': 'Missing "editseq" column', 'log': 'Missing "editseq" column.'})
+#       else:
+#           print('Please check your input-file! (Missing "editseq" column.)')
+#           # Log error for missing editseq column
+#           for _, row in batchsequencedf.iterrows():
+#               log_entries.append({'sequence_name': row['sequence_name'], 'editseq': 'Missing "editseq" column', 'log': 'Missing "editseq" column.'})
 
-    # Save log entries to CSV
+#       # Save log entries to CSV
 
-    log_df = pd.DataFrame(log_entries)
-    # Get current date and time
-    current_time = time.strftime("%Y%m%d_%H%M")
-    # Create the log filename with date and time
-    log_dir=os.path.abspath(os.path.join(os.path.split(__file__)[0],'..','log'))
-    log_filename = f"{current_time}_batch_logfile.csv"
-    os.makedirs(log_dir, exist_ok=True)
-    log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
+#       log_df = pd.DataFrame(log_entries)
+#       # Get current date and time
+#       current_time = time.strftime("%Y%m%d_%H%M")
+#       # Create the log filename with date and time
+#       log_dir=os.path.abspath(os.path.join(os.path.split(__file__)[0],'..','log'))
+#       log_filename = f"{current_time}_batch_logfile.csv"
+#       os.makedirs(log_dir, exist_ok=True)
+#       log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
 
 
 
@@ -388,15 +449,7 @@ if __name__ == '__main__' :
 
 if len(contexts) > 0 : 
 
-    batchsequencedf=pd.DataFrame(data=[ c[1] for c in contexts ]).rename(columns={ 'NT_reference' : 'sequence_name' })
-    batchsequencedf['editseq']=[ c[0] for c in contexts ]
-
-    old_batchsequencedf_size=int(batchsequencedf.shape[0])
-    batchsequencedf=batchsequencedf.drop_duplicates(subset='editseq')
-    new_batchsequencedf_size=int(batchsequencedf.shape[0])
-    if new_batchsequencedf_size != old_batchsequencedf_size : 
-        print('Caught {} duplicates'.format(old_batchsequencedf_size-new_batchsequencedf_size))
-
+    print(json.dumps(ns,indent=4))
     out_dir=ns.get('output','.')
     os.makedirs(out_dir,exist_ok=True)
 
@@ -410,38 +463,76 @@ if len(contexts) > 0 :
         num_proc_arg = _get_core_count()
 
     from codonprime import pegrna_design
-    import multiprocessing as mp
+    chunksize=ns.get('chunksize',100)
 
-    with mp.Pool(processes=num_proc_arg) as p : 
-        # name, raw_df, nick_df
-        peg_search_out=p.imap_unordered(pes_closure,bsdfiter(batchsequencedf,nicking))
-        # TODO stuttering here indicates that the generator is limiting somehow
-        outsizes=list()
-        raws=list()
-        nicks=list()
-        for _raw_df,_nick_df in tqdm(peg_search_out,total=batchsequencedf.shape[0],desc='Designing pegRNAs...') : 
-            raws.append(_raw_df)
-            outsizes.append(_raw_df.shape[0])
-            nicks.append(_nick_df)
+    if num_proc_arg > 1 : 
+        import multiprocessing as mp
+
+        fQ=multiprocessing.Queue()
+        oQ=multiprocessing.Queue()
+
+        nchunx=len(contexts)//chunksize+1*( (len(contexts) % chunksize) > 0 )
+        #RESUME -- you need to use this number to check whether you should be
+        #joining the process queues or not.
+
+        mih=mp.Process(target=model_input_handler,args=(contexts,fQ,chunksize,nicking))
+        mih.start()
+
+        mphs=[ 
+              mp.Process(target=model_pred_handler,
+                         args=(fQ,oQ,run_ids,model_root_dir))
+              for x in range(num_proc_arg) ]
+
+        for mph in mphs : 
+            mph.start()
+
+        poisoned=False
+        predframes=list()
+        while True : 
+            if not poisoned and not mih.is_alive() : 
+                for x in range(num_proc_arg) : 
+                    fQ.put(None)
+                fQ.close()
+                poisoned=True
+                mih.join()
+                mih.close()
+
+            pred_frame=oQ.get()
+            predframes.append(pred_frame)
+            # as written this wiell run foreverl
+
+        for mph in mphs : 
+            mph.join()
 
 
-        # the dataframe _WITH_ the features is about 3kb/row.
-        # so, 1M rows is about 3GB
-        # something like 10-100k rows seems reasonable as a job packet
-
-        # let's also say that a dataset becomes a problem at 4GB.
-        # that is _barely_ more than necessary for _one_guide_!
-        # this is why xiaoyu operated the way she did
-
-        # the next thing to to is to get runtimes for each step, operating
-        # on a single frame en masse
-
-        # times : 
-        # pegrna raw generation  : 0.2s /context @ 12 cores =  1s/context/cpu ( 2 minutes user time)
-        # feature calculation : 7.57s for ~19k guide RNAs (!), single process (but something underneath is parallelized)
-        # scoring calculation : 26s for ~19k guide RNAs, single process ( " ) 
+            
 
 
+
+    # the concatenated dataframe _WITH_ the features is about 3kb/row.
+    # a database of 
+    # so, 1M rows is about 3GB
+    # something like 10-100k rows seems reasonable as a job packet
+    # let's also say that a dataset becomes a problem at 4GB.
+    # this means we don't want to be holding more than 1M rows in memory
+    # this means that a good number of _contexts_ to pass is probably 100 ( a shade conservative)
+
+
+
+    # the next thing to to is to get runtimes for each step, operating
+    # on a single frame en masse
+
+    # times : 
+    # pegrna raw generation  : this is going fast (0s) but there is clearly a low-core-number sweet spot
+    # feature calculation : 19s for 80k guide RNAs (!), single process (but something underneath is parallelized)
+    # scoring calculation : 1m44 for 80k guide RNAs, single process ( " ) 
+
+    rawdf=
+    if len(nicks) > 0  : 
+        nickdf=pd.concat(nicks,axis=0).reset_index(drop=True)
+        nick_df=pd.concat(nicks,axis=0).reset_index(drop=True)
+        nick_df.to_csv(os.path.join(out_dir, "nicking_guides.csv"), index=False)
+        #del nicks,nick_df #TODO
 
 if False : 
 
@@ -459,8 +550,6 @@ if False :
 if False :
     pred_df=pd.concat(predchunx,axis=0).reset_index(drop=True)
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
-    nick_df=pd.concat(nicks,axis=0).reset_index(drop=True)
-    nick_df.to_csv(os.path.join(out_dir, "nicking_guides.csv"), index=False)
 
 
 

@@ -421,6 +421,14 @@ def core_remote_retrieval(identifier,res_number,dest_aa) :
     guts=extract_necessaries_from_rsg_record(rsg,acc)
     return guts
 
+
+def _variant_is_sane(v) : 
+    if v.endo_nt == v.dest_nt : 
+        return False
+    if len(v.endo_nt) > 40 : 
+        return False
+    return True
+
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     if type(hs) == str : 
@@ -436,7 +444,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
     varstack=set()
     for v,pl in zip(vs,pams) :
         for p in pl :
-            varstack |= set(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,realhs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT))))
+            varstack |= set(filter(_variant_is_sane,map(fix_vc,realhs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT))))
 
     is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
 

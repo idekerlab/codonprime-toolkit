@@ -40,13 +40,13 @@ from Bio.SeqUtils import MeltingTemp as mt
 import pandas as pd
 import os
 import time
-import torch.multiprocessing as mp
+#import torch.multiprocessing as mp #NOTE
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 # --- quick toggle: search-only mode (skip features/model) ---
 CP_SEARCH_ONLY = os.getenv("CP_SEARCH_ONLY", "0") == "1"
 CP_FEATURE_ONLY  = os.getenv("CP_FEATURE_ONLY", "0") == "1"
 
-mp.set_start_method("spawn", force=True)
+#mp.set_start_method("spawn", force=True)#NOTE
 import argparse
 import warnings
 from Bio import BiopythonDeprecationWarning
