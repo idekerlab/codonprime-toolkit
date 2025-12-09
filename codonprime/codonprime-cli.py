@@ -4,6 +4,12 @@ import argparse
 import os
 import sys
 from codonprime import pypegpermuter as ppp
+import logging
+logging.basicConfig(
+        format='%(asctime)s %(processName)s %(levelname)s %(message)s',
+        level=logging.INFO,
+        encoding='utf-8',
+        )
 __spec__=None # IPython compatibility
 
 ap=argparse.ArgumentParser(
@@ -210,7 +216,7 @@ from codonprime import pegrna_design
 
 def ctxtiter(contexts,chunksize) : 
     nchunx=len(contexts)//chunksize+1*( (len(contexts) % chunksize) > 0 )
-    for c in range(nchunks) : 
+    for c in range(nchunx) : 
         these_contexts=contexts[c*chunksize:(c+1)*chunksize]
         batchsequencedf=pd.DataFrame(data=[ c[1] for c in these_contexts ]).rename(columns={ 'NT_reference' : 'sequence_name' })
         batchsequencedf['editseq']=[ c[0] for c in these_contexts ]
@@ -244,21 +250,39 @@ def pes_closure(argtup) :
 
 
 def model_input_handler(contexts,fQ,chunksize,nicking) :
-    for batchsequencedf in ctxtiter(contexts,chunksize) : 
+    for x,batchsequencedf in enumerate(ctxtiter(contexts,chunksize)) : 
         raws=list()
-        if nicking : nicks=list()
+
+        cols=None
+
+        if nicking : nick_counter=0
+
+        logging.info('working on packet {} : {}'.format(x,batchsequencedf.iloc[0]['sequence_name']))
+
         for pes_args in bsdfiter(batchsequencedf,nicking) : 
+
             subraw,subnick=pes_closure(pes_args)
-            raws.append(raws)
-            fQ.put(
-                    pegrna_design.compute_pegRNA_features(
-                        pd.concat(raws,axis=0).reset_index(drop=True),
-                        )
+            if subraw.shape[0] > 0 : 
+                if cols is None : cols=subraw.columns
+                raws.append(subraw)
+
+        if len(raws) > 0 :
+            dfraw=pd.concat(raws,axis=0)
+        else : 
+            dfraw=pd.DataFrame(columns=cols)
+        logging.info('    {} pegRNAs'.format(dfraw.shape[0]))
+        feat=pegrna_design.compute_pegRNA_features(
+                    dfraw.reset_index(drop=True),
                     )
-            if nicking :
-                nick_counter=0
-                nf.to_csv('/tmp/nicking_part_{:0>5d}.csv')
-                nick_counter +=1 
+
+        fQ.put(feat)
+        logging.info('dispatched packet {}'.format(x))
+
+        if nicking :
+            subnick.to_csv('/tmp/nicking_part_{:0>5d}.csv')
+            nick_counter +=1 
+
+    logging.info('finished inputs')
 
 def pred_iter(raws,run_ids,model_root_dir) : 
 
@@ -281,15 +305,20 @@ def pred_closure(inQ,outQ) :
 from codonprime.predict_outcome import CodonPrimeModel
 from codonprime.utilities import get_device
 
-def model_pred_handler(inQ,outQ,run_ids,model_root_dir) : 
+def model_pred_handler(inQ,outQ,run_ids,model_root_dir,summarize=10) : 
+    import multiprocessing as mp
+    import uuid
 
     #NOTE this is going to just use the first run_id
 
     codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
     codonprime_model.build_retrieve_models(os.path.join(model_root_dir,'run_{}'.format(run_ids[0])))
+    logging.info('built model instance')
     while True : 
         peg_df=inQ.get()
+        logging.info('retrieved input')
         if peg_df is None :
+            logging.info('poisoned')
             return
         if peg_df.empty:
             outQ.put(peg_df)
@@ -297,11 +326,16 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir) :
 
         dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
         pred_df = codonprime_model._run_prediction(dloader,y_ref=['AAedit'])
+        logging.info('calculated predictions')
 
-        avg_preds = all_preds.groupby("seq_id", as_index=False).mean(numeric_only=True)
-        pred_out = pd.merge(peg_df, avg_preds, on="seq_id", how="left")
+        avg_preds = pred_df.groupby("seq_id", as_index=False).mean(numeric_only=True)
+        pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left")
+        pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
+        logging.info('wrote predictions')
 
         outQ.put(pred_out)
+        logging.info('dumped')
+
 
 #   def design_and_score(batchsequencedf,out_dir='.',
 #                        num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
@@ -398,6 +432,8 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir) :
 contexts=list()
 if __name__ == '__main__' : 
 
+
+
     ppp.DATA_PATH=ns['data']
     ppp.BLASTDB_PATH=ns['blastdb']
 
@@ -449,7 +485,7 @@ if __name__ == '__main__' :
 
 if len(contexts) > 0 : 
 
-    print(json.dumps(ns,indent=4))
+    logging.info(json.dumps(ns,indent=4))
     out_dir=ns.get('output','.')
     os.makedirs(out_dir,exist_ok=True)
 
@@ -462,52 +498,118 @@ if len(contexts) > 0 :
     if num_proc_arg is None:
         num_proc_arg = _get_core_count()
 
+    logging.info('{:0>2d} processes'.format(num_proc_arg))
+
     from codonprime import pegrna_design
     chunksize=ns.get('chunksize',100)
 
+    # i.e. multi-core mode
     if num_proc_arg > 1 : 
         import multiprocessing as mp
 
-        fQ=multiprocessing.Queue()
-        oQ=multiprocessing.Queue()
+        fQ=mp.Queue(4)
+        oQ=mp.Queue()
+        logging.info('started queues')
 
         nchunx=len(contexts)//chunksize+1*( (len(contexts) % chunksize) > 0 )
+        logging.info('Inferred {:0>4d} chunks from {:0>7d} contexts and chunksize of {:0>4d}'.format(nchunx,len(contexts),chunksize))
         #RESUME -- you need to use this number to check whether you should be
         #joining the process queues or not.
 
-        mih=mp.Process(target=model_input_handler,args=(contexts,fQ,chunksize,nicking))
+        mih=mp.Process(target=model_input_handler,args=(contexts,fQ,chunksize,nicking),name='input_handler')
         mih.start()
+        logging.info('Started input handler')
 
         mphs=[ 
               mp.Process(target=model_pred_handler,
-                         args=(fQ,oQ,run_ids,model_root_dir))
-              for x in range(num_proc_arg) ]
+                         args=(fQ,oQ,run_ids,model_root_dir),
+                         name='pred_handler_'+str(x),
+                         )
+              for x in range(min(num_proc_arg,_get_core_count()-2)) ]
 
         for mph in mphs : 
             mph.start()
+        logging.info('Started {} handler processes'.format(len(mphs)))
 
         poisoned=False
         predframes=list()
+        chunk_counter=0
+
+        last_status_report=-1
+
         while True : 
+
+            if last_status_report < (time.time()-15) : 
+                logging.info('fQ size {:0>2d} | oQ size {:0>2d} | psn : {} | mih_alive  : {} | chunx ret : {} of {}'.format(
+                    fQ.qsize() , oQ.qsize() , poisoned , mih.is_alive() , chunk_counter, nchunx ))
+                last_status_report=time.time()
+
+           
             if not poisoned and not mih.is_alive() : 
-                for x in range(num_proc_arg) : 
+                logging.info('Wrapping up input queue'.format(chunk_counter,nchunx))
+                for x in range(len(mphs)) : 
                     fQ.put(None)
                 fQ.close()
                 poisoned=True
                 mih.join()
                 mih.close()
 
-            pred_frame=oQ.get()
-            predframes.append(pred_frame)
-            # as written this wiell run foreverl
+            #FIXME : the chunks you are logging here are DIFFERENT
+            # than the chunks enumerated above
+            if chunk_counter < nchunx: 
+                logging.info('With {: >4d} chunks of {: >4d} retrieved, awaiting next'.format(chunk_counter,nchunx))
+                pred_frame=oQ.get()
+                predframes.append(pred_frame)
+                chunk_counter+=1
+                logging.info('Retrieved prediction chunk {: >4d} of {: >4d}'.format(chunk_counter,nchunx))
+
+            if chunk_counter >= nchunx and poisoned : break
+
+        logging.info('closing output queue')
+        oQ.close()
 
         for mph in mphs : 
             mph.join()
+        logging.info('Wrapped up prediction handlers'.format(chunk_counter,nchunx))
 
+        pred_df=pd.concat(predframes,axis=0).reset_index(drop=True)
+        logging.info('concatenated predictions')
 
-            
+    else : #i.e. "single-core" (but not really) mode
+        for batchsequencedf in ctxtiter(contexts,chunksize) : 
+            raws=list()
+            if nicking : nick_counter=0
+            for subraw,subnick in map(pes_closure,bsdfiter(batchsequencedf,nicking)) : 
+                raws.append(subraw)
+                if nicking :
+                    subnick.to_csv('/tmp/nicking_part_{:0>5d}.csv')
+                    nick_counter +=1 
 
+        bigfeat=pegrna_design.compute_pegRNA_features(
+                        pd.concat(raws,axis=0).reset_index(drop=True),
+                        )
 
+        pred_df=pegrna_design.model_predicting(
+            peg_df=bigfeat,
+            run_ids=run_ids,
+            model_root_dir=model_root_dir,
+            )
+
+    pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
+    logging.info('wrote predictions')
+
+    if nicking : 
+        nicking_paths=filter(lambda fp: fp.endswith('.csv') and fp.startswith('nick'),
+                             os.listdir('/tmp/'))
+
+        from functools import partial
+        nick=pd.concat(
+                map(partial(pd.read_csv,index_col=0),
+                    nicking_paths),
+                    axis=0)
+        nick=nick.reset_index(drop=True)
+        nick.to_csv(os.path.join(out_dir,"nicking_full.csv"),index=False)
+    logging.info('repackaged nicking guides')
 
     # the concatenated dataframe _WITH_ the features is about 3kb/row.
     # a database of 
@@ -526,31 +628,6 @@ if len(contexts) > 0 :
     # pegrna raw generation  : this is going fast (0s) but there is clearly a low-core-number sweet spot
     # feature calculation : 19s for 80k guide RNAs (!), single process (but something underneath is parallelized)
     # scoring calculation : 1m44 for 80k guide RNAs, single process ( " ) 
-
-    rawdf=
-    if len(nicks) > 0  : 
-        nickdf=pd.concat(nicks,axis=0).reset_index(drop=True)
-        nick_df=pd.concat(nicks,axis=0).reset_index(drop=True)
-        nick_df.to_csv(os.path.join(out_dir, "nicking_guides.csv"), index=False)
-        #del nicks,nick_df #TODO
-
-if False : 
-
-        # next up -- parallelizing feature extraction
-        #print(pd.Series(outsizes).value_counts())
-        rowct=sum(outsizes)
-        wbar=tqdm(total=rowct,desc='Scoring...')
-
-        predchunx=list()
-        for pred in p.imap_unordered(pred_closure,pred_iter(raws,run_ids=run_ids,model_root_dir=model_root_dir)) : 
-            predchunx.append(pred)
-            wbar.update(pred.shape[0])
-        wbar.close()
-
-if False :
-    pred_df=pd.concat(predchunx,axis=0).reset_index(drop=True)
-    pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
-
 
 
     #design_and_score(batchsequencedf,

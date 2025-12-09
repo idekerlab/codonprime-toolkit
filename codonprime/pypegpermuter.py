@@ -95,9 +95,7 @@ cds=None,
 gene=None,
 )
 
-
 converters=dict()
-
 
 def load_gff(k,force=False) : 
     if (ref.get(k) is None) or force :
