@@ -19,6 +19,8 @@ import gzip
 import pickle
 import time
 import http 
+import re
+>>>>>>> 2eb5940 (fixed an issue causing pegRNA designs to ignore minus strand ; version updated to 0.1.1)
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
 BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data/blastdb/hg38"))
@@ -427,6 +429,45 @@ def _variant_is_sane(v) :
         return False
     return True
 
+_context_rc_pattern=re.compile(r'([AGTC]+)\(([AGTC]+)/([AGTC]+)\)([AGTC]+)')
+def _context_rc(context) : 
+    grps=_context_rc_pattern.match(context).groups()
+    return ''.join([
+        qrc(grps[3]),
+        '(',
+        qrc(grps[1]),
+        '/',
+        qrc(grps[2]),
+        ')',
+        qrc(grps[0]),
+        ])
+
+
+
+
+def _str_find_all(S,sub) : 
+    foundat=-2
+    while ( foundat := S.find(sub,max(foundat+1,0)) ) != -1   : 
+        yield foundat
+
+_decontext_pattern=re.compile(r'([AGTC]+)\(([AGTC]+)/[AGTC]+\)([AGTC]+)')
+def _context_has_sense_pam(ctxt) : 
+
+    editstart=ctxt.find('(')
+    decontexted=''.join(_decontext_pattern.match(ctxt).groups())
+
+    return next(filter( lambda d : d < editstart+5, # since the first NT matched is # 5 (with 1-indexed RTT)
+                      _str_find_all(decontexted,'GG')),None) is not None
+
+def _unique_variants(variant_iter): 
+
+    seen=set()
+    for v in variant_iter : 
+        if v._udef() in seen : 
+            continue
+        seen.add(v._udef())
+        yield v
+        
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     if type(hs) == str : 
@@ -437,21 +478,36 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
     if base_reference is None : 
         base_reference='_'.join([realhs.name,str(res_number),dest_aa])
 
-    vs=realhs.gen_vcs_by_aa(int(res_number),str(dest_aa))
-    pams=[ realhs.pams_for_variant(v,max_dist=SUB_WIN_LIMIT+5) for v in vs ]
-    varstack=set()
-    for v,pl in zip(vs,pams) :
-        for p in pl :
-            varstack |= set(filter(_variant_is_sane,map(fix_vc,realhs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT))))
+    vs=realhs.gen_vcs_by_aa(int(res_number),str(dest_aa)) # now a generator
+    from itertools import chain
+    from functools import partial
+    permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ]
+    v2s=chain.from_iterable(chain.from_iterable(
+            map(
+                lambda argtup : map(lambda p : realhs.permute(argtup[0],*p,sub_win_limit=SUB_WIN_LIMIT),argtup[1]),
+                permute_args)
+            )) # each item is a permuted variant
+    v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
 
-    is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
-
-    return [ (v.to_context(realhs),
-              v.to_dict() | {
+    outlist=list()
+    for e,v in enumerate(v3s) : 
+        is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
+        ctxt=v.to_context(realhs)
+        suf=''
+        for flip in (False,True) : 
+            if flip : 
+                ctxt=_context_rc(ctxt)
+                suf='r'
+            if not _context_has_sense_pam(ctxt) : continue
+            outlist.append((
+                ctxt,
+                 v.to_dict() | {
                   'design_type' : 'Flex' if is_flex(v) else 'Strict',
                   'AA_reference' : base_reference ,
-                  'NT_reference' : base_reference+'_'+'{:0>3}'.format(e) 
-                  }) for e,v in enumerate(sorted(varstack)) ]
+                  'NT_reference' : base_reference+'_'+'{:0>3}'.format(e)+suf
+                  }))
+
+    return outlist
 
 def get_single_remote(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None) : 
 
@@ -859,7 +915,6 @@ class HybridSequence(object) :
         ntis_at_site=self.ntindices[array_indices_at_site]
         nts_at_mut_pos=self.ntarray[array_indices_at_site]
 
-        outputs=list()
         exocodons=codon_chart[dest_mut]
 
         if self.strand == '-' : 
@@ -886,16 +941,13 @@ class HybridSequence(object) :
 
             if self.debug: print(self.name,':',mut_pos,dest_mut,'copied variant sequence and altered') ; sys.stdout.flush()
 
-            outputs.append(
-                Variant(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
-                        acc=self.acc,
-                        nt_start=ntis_at_site.min(),
-                        endo_nt=''.join(self.ntseq[ntspan]),
-                        dest_nt=''.join(newnta[ntspan]),
-                ))
-            if self.debug: print(self.name,':',mut_pos,dest_mut,'created variant') ; sys.stdout.flush()
-
-        return outputs
+            yield Variant(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
+                    acc=self.acc,
+                    nt_start=ntis_at_site.min(),
+                    endo_nt=''.join(self.ntseq[ntspan]),
+                    dest_nt=''.join(newnta[ntspan]),
+            )
+            #if self.debug: print(self.name,':',mut_pos,dest_mut,'created variant') ; sys.stdout.flush()
                         
     def simple_gen_vcs_by_aa(self,mut_pos,dest_mut,window_radius=99) : 
         """
@@ -1140,7 +1192,6 @@ class HybridSequence(object) :
 
         return outvariants
 
-import re
 
 def identify_PAMs_sense(seqstr): 
     pams=list()
