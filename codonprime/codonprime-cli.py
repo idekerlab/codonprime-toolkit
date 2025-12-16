@@ -160,7 +160,7 @@ for sp in [ap_direct,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
 
     sp.add_argument('--chunksize',
                     action='store',
-                    default=100,
+                    default=10,
                     help="Frame chunking size ( by # of contexts). For debugging/optimization purposes.")
 
 
@@ -552,7 +552,6 @@ if len(contexts) > 0 :
                 fQ.close()
                 poisoned=True
                 mih.join()
-                mih.close()
 
             #FIXME : the chunks you are logging here are DIFFERENT
             # than the chunks enumerated above
@@ -564,6 +563,9 @@ if len(contexts) > 0 :
                 logging.info('Retrieved prediction chunk {: >4d} of {: >4d}'.format(chunk_counter,nchunx))
 
             if chunk_counter >= nchunx and poisoned : break
+
+
+        mih.close()
 
         logging.info('closing output queue')
         oQ.close()

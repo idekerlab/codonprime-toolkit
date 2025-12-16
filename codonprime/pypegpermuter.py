@@ -20,7 +20,6 @@ import pickle
 import time
 import http 
 import re
->>>>>>> 2eb5940 (fixed an issue causing pegRNA designs to ignore minus strand ; version updated to 0.1.1)
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
 BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data/blastdb/hg38"))
@@ -487,7 +486,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                 lambda argtup : map(lambda p : realhs.permute(argtup[0],*p,sub_win_limit=SUB_WIN_LIMIT),argtup[1]),
                 permute_args)
             )) # each item is a permuted variant
-    v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
+    v3s=_unique_variants(filter(_variant_is_sane,filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s))))
 
     outlist=list()
     for e,v in enumerate(v3s) : 
