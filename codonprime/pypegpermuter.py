@@ -10,7 +10,7 @@ import Bio.Align
 from lxml import etree
 from io import StringIO
 from subprocess import call,run
-import multiprocessing as mp
+from codonprime import mp,_get_core_count,logging,logger,tqdm
 import numpy as np
 from itertools import product
 import hashlib
@@ -645,9 +645,12 @@ def get_multiple_local(file,blastdb_path=None) :
     if len(uacc) == 1 : 
         necessaries=[ get_necessaries_from_acc_single(uacc[0]), ]
     else: 
-        procs=len(os.sched_getaffinity(0))
+        procs=_get_core_count(limit=False)
         with mp.Pool(processes=procs) as p : 
-            blastdbcmd_necessaries=list(p.map(_acc_to_fetchable,uacc))
+            if logger.level >= logging.INFO :
+                blastdbcmd_necessaries=[ n for n in tqdm(p.imap(_acc_to_fetchable,uacc,desc='fetching nt sequences for accessions...'),total=len(uacc)) ]
+            else : 
+                blastdbcmd_necessaries=[ n for n in p.imap(_acc_to_fetchable,uacc) ]
             #ordered, matching uacc
 
         ntseqs=batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=blastdb_path)

@@ -4,12 +4,7 @@ import argparse
 import os
 import sys
 from codonprime import pypegpermuter as ppp
-import logging
-logging.basicConfig(
-        format='%(asctime)s %(processName)s %(levelname)s %(message)s',
-        level=logging.INFO,
-        encoding='utf-8',
-        )
+from codonprime import logger,logging,mp,_get_core_count
 __spec__=None # IPython compatibility
 
 ap=argparse.ArgumentParser(
@@ -172,6 +167,8 @@ for sp in [ap_direct,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                         )
                     )
 
+    sp.add_argument('--debug',action='store_true',help='Set debug mode for logging.')
+
 #TODO ???
 ap.add_argument('--create_blastdb',
                        action='store',
@@ -183,25 +180,8 @@ ap.add_argument('--create_blastdb',
 if __name__ == '__main__' :
     parsed=ap.parse_args()
     ns=vars(parsed)
-
-
-def _get_core_count() -> int:
-    """
-    Get number of accessible cores up to 3
-
-    :return: Number of accessible cpu cores up to 3
-    :rtype: int
-    """
-    max_num_cores = 3
-    cpu_count = 0
-    try:
-        # NOTE: only available on some Unix platforms
-        cpu_count = len(os.sched_getaffinity(0))
-    except AttributeError:
-        cpu_count = os.cpu_count()
-        if not isinstance(cpu_count, int):
-            cpu_count = max_num_cores
-    return max(cpu_count, max_num_cores)
+    if ns.get('debug',False) : 
+        logger.setLevel(logging.DEBUG)
 
 
 # if there is an argument parsing issue, it's better to 
@@ -210,7 +190,7 @@ import json
 import os
 import time
 import pandas as pd
-from tqdm.auto import tqdm
+from codonprime import tqdm
 from codonprime import pegrna_design
 
 
@@ -249,7 +229,12 @@ def pes_closure(argtup) :
     return pegdf,nicking
 
 
-def model_input_handler(contexts,fQ,chunksize,nicking) :
+#TODO : this should take the dataframe as an input (iterate rows)
+def model_input_handler(contexts,fQ,chunksize,nicking,loglevel) :
+
+    locallogger=logging.getLogger(__name__)
+    locallogger.setLevel(loglevel)
+
     for x,batchsequencedf in enumerate(ctxtiter(contexts,chunksize)) : 
         raws=list()
 
@@ -257,7 +242,7 @@ def model_input_handler(contexts,fQ,chunksize,nicking) :
 
         if nicking : nick_counter=0
 
-        logging.info('working on packet {} : {}'.format(x,batchsequencedf.iloc[0]['sequence_name']))
+        locallogger.debug('working on packet {} : {}'.format(x,batchsequencedf.iloc[0]['sequence_name']))
 
         for pes_args in bsdfiter(batchsequencedf,nicking) : 
 
@@ -270,19 +255,19 @@ def model_input_handler(contexts,fQ,chunksize,nicking) :
             dfraw=pd.concat(raws,axis=0)
         else : 
             dfraw=pd.DataFrame(columns=cols)
-        logging.info('    {} pegRNAs'.format(dfraw.shape[0]))
+        locallogger.debug('    {} pegRNAs'.format(dfraw.shape[0]))
         feat=pegrna_design.compute_pegRNA_features(
                     dfraw.reset_index(drop=True),
                     )
 
         fQ.put(feat)
-        logging.info('dispatched packet {}'.format(x))
+        locallogger.debug('dispatched packet {}'.format(x))
 
         if nicking :
             subnick.to_csv('/tmp/nicking_part_{:0>5d}.csv')
             nick_counter +=1 
 
-    logging.info('finished inputs')
+    locallogger.debug('finished inputs')
 
 def pred_iter(raws,run_ids,model_root_dir) : 
 
@@ -305,20 +290,22 @@ def pred_closure(inQ,outQ) :
 from codonprime.predict_outcome import CodonPrimeModel
 from codonprime.utilities import get_device
 
-def model_pred_handler(inQ,outQ,run_ids,model_root_dir,summarize=10) : 
-    import multiprocessing as mp
+def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,summarize=10) : 
+
     import uuid
+    locallogger=logging.getLogger(__name__)
+    locallogger.setLevel(loglevel)
 
     #NOTE this is going to just use the first run_id
 
     codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
     codonprime_model.build_retrieve_models(os.path.join(model_root_dir,'run_{}'.format(run_ids[0])))
-    logging.info('built model instance')
+    locallogger.debug('built model instance')
     while True : 
         peg_df=inQ.get()
-        logging.info('retrieved input')
+        locallogger.debug('retrieved input')
         if peg_df is None :
-            logging.info('poisoned')
+            locallogger.debug('poisoned')
             return
         if peg_df.empty:
             outQ.put(peg_df)
@@ -326,15 +313,15 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,summarize=10) :
 
         dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
         pred_df = codonprime_model._run_prediction(dloader,y_ref=['AAedit'])
-        logging.info('calculated predictions')
+        locallogger.debug('calculated predictions')
 
         avg_preds = pred_df.groupby("seq_id", as_index=False).mean(numeric_only=True)
         pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left")
         pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
-        logging.info('wrote predictions')
+        locallogger.debug('wrote predictions')
 
         outQ.put(pred_out)
-        logging.info('dumped')
+        locallogger.debug('dumped')
 
 
 #   def design_and_score(batchsequencedf,out_dir='.',
@@ -432,8 +419,6 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,summarize=10) :
 contexts=list()
 if __name__ == '__main__' : 
 
-
-
     ppp.DATA_PATH=ns['data']
     ppp.BLASTDB_PATH=ns['blastdb']
 
@@ -442,6 +427,8 @@ if __name__ == '__main__' :
 
     if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') and not ns['blastdb'].lower() == 'remote' : 
         raise FileNotFoundError("{} is not a valid BLAST database prefix.".format(ns['blastdb']))
+
+
 
     match ns.get('cmd') : 
         case 'direct'  :
@@ -454,38 +441,48 @@ if __name__ == '__main__' :
                 raise ValueError('Destination AA must be a single-letter amino acid code or asterisk (given : {})'.format(installed))
 
             if ns.get('blastdb') == 'remote' :
+                logger.info('Fetching from NCBI Entrez...')
                 contexts=ppp.get_single_remote(
                         identifier,
                         site,
                         installed,
                         reference=ns.get('reference','_'.join([identifier,str(site),str(installed)])),
                         )
+                logger.info('    Done.')
 
             else :
+                logger.info('Fetching from local blast database...')
                 contexts=ppp.get_single_local(identifier,
                                               site,
                                               installed,
                                               reference=ns.get('reference','_'.join([identifier,str(site),str(installed)])),
                                               )
+                logger.info('    Done.')
+
         case 'cosmic' :
+            logger.info('Fetching from COSMIC...')
             cosmic=ns.get('cosmic_accession')
             contexts=ppp.get_from_cosmic(cosmic)
+            logger.info('    Done.')
 
         case 'clinvar' :
+            logger.info('Fetching from ClinVar...')
             clinvar=ns.get('clinvar_identifier')
             contexts=ppp.get_from_clinvar(clinvar)
+            logger.info('    Done.')
 
         case 'tabular' :
+            logger.info('Fetching from local blast database (this may take some time)...')
             tabular_fp=ns.get('table_file_name')
             contexts=ppp.get_multiple_local(tabular_fp,blastdb_path=ns['blastdb'])
+            logger.info('    Done.')
         case 'imports'  :
             pass
         case _ :
             raise ValueError('ns["cmd"] = {}'.format(ns.get('cmd')))
 
-if len(contexts) > 0 : 
 
-    logging.info(json.dumps(ns,indent=4))
+    logger.debug(json.dumps(ns,indent=4))
     out_dir=ns.get('output','.')
     os.makedirs(out_dir,exist_ok=True)
 
@@ -498,86 +495,115 @@ if len(contexts) > 0 :
     if num_proc_arg is None:
         num_proc_arg = _get_core_count()
 
-    logging.info('{:0>2d} processes'.format(num_proc_arg))
+    logger.debug('{:0>2d} processes'.format(num_proc_arg))
+    if num_proc_arg > 1 : 
+        import multiprocessing as mp
+        mp.set_start_method('spawn',force=True)
+
+if len(contexts) > 0 : 
 
     from codonprime import pegrna_design
-    chunksize=ns.get('chunksize',100)
+    chunksize=int(ns.get('chunksize',100))
 
     # i.e. multi-core mode
     if num_proc_arg > 1 : 
-        import multiprocessing as mp
 
-        fQ=mp.Queue(4)
-        oQ=mp.Queue()
-        logging.info('started queues')
+        mgr=mp.Manager()
+
+        fQ=mgr.Queue(4)
+        oQ=mgr.Queue()
+        logger.debug('started queues')
 
         nchunx=len(contexts)//chunksize+1*( (len(contexts) % chunksize) > 0 )
-        logging.info('Inferred {:0>4d} chunks from {:0>7d} contexts and chunksize of {:0>4d}'.format(nchunx,len(contexts),chunksize))
+        logger.debug('Inferred {:0>4d} chunks from {:0>7d} contexts and chunksize of {:0>4d}'.format(nchunx,len(contexts),chunksize))
         #RESUME -- you need to use this number to check whether you should be
         #joining the process queues or not.
 
-        mih=mp.Process(target=model_input_handler,args=(contexts,fQ,chunksize,nicking),name='input_handler')
+        mih=mp.Process(target=model_input_handler,args=(contexts,fQ,chunksize,nicking,logger.level),name='input_handler')
         mih.start()
-        logging.info('Started input handler')
+        logger.debug('Started input handler')
 
         mphs=[ 
               mp.Process(target=model_pred_handler,
-                         args=(fQ,oQ,run_ids,model_root_dir),
+                         args=(fQ,oQ,run_ids,model_root_dir,logger.level),
                          name='pred_handler_'+str(x),
                          )
-              for x in range(min(num_proc_arg,_get_core_count()-2)) ]
+              for x in range(num_proc_arg) ]
 
         for mph in mphs : 
             mph.start()
-        logging.info('Started {} handler processes'.format(len(mphs)))
+        logger.debug('Started {} handler processes'.format(len(mphs)))
 
         poisoned=False
         predframes=list()
         chunk_counter=0
 
         last_status_report=-1
+        if logger.level >= logging.INFO :
+            wbar=tqdm(total=nchunx)
 
+        proc_dict={ pr.name : pr for pr in [mih]+mphs }
+        errorbit=False
         while True : 
 
             if last_status_report < (time.time()-15) : 
-                logging.info('fQ size {:0>2d} | oQ size {:0>2d} | psn : {} | mih_alive  : {} | chunx ret : {} of {}'.format(
+                logger.debug('fQ size {:0>2d} | oQ size {:0>2d} | psn : {} | mih_alive  : {} | chunx ret : {} of {}'.format(
                     fQ.qsize() , oQ.qsize() , poisoned , mih.is_alive() , chunk_counter, nchunx ))
                 last_status_report=time.time()
 
+            for pk,pr in proc_dict.items() : 
+                if pr.exitcode is not None and pr.exitcode > 0 : 
+                    logger.critical('Error in {}'.format(pk))
+                    errorbit=True
+                    break
+
+            if errorbit : 
+                for pk,pr in proc_dict.items() : 
+                    if pr.exitcode is None : 
+                        pr.interrupt()
+                for pr in proc_dict.values() : 
+                    pr.close()
+
+                fQ.cancel_join_thread()
+                oQ.cancel_join_thread()
+                #fQ.close()
+                #oQ.close()
            
             if not poisoned and not mih.is_alive() : 
-                logging.info('Wrapping up input queue'.format(chunk_counter,nchunx))
+                logger.debug('Wrapping up input queue'.format(chunk_counter,nchunx))
                 for x in range(len(mphs)) : 
                     fQ.put(None)
-                fQ.close()
+                #fQ.close()
                 poisoned=True
                 mih.join()
 
-            #FIXME : the chunks you are logging here are DIFFERENT
-            # than the chunks enumerated above
             if chunk_counter < nchunx: 
-                logging.info('With {: >4d} chunks of {: >4d} retrieved, awaiting next'.format(chunk_counter,nchunx))
+                logger.debug('With {: >4d} chunks of {: >4d} retrieved, awaiting next'.format(chunk_counter,nchunx))
                 pred_frame=oQ.get()
                 predframes.append(pred_frame)
                 chunk_counter+=1
-                logging.info('Retrieved prediction chunk {: >4d} of {: >4d}'.format(chunk_counter,nchunx))
+                if logger.level >= logging.INFO :
+                    wbar.update()
+                logger.debug('Retrieved prediction chunk {: >4d} of {: >4d}'.format(chunk_counter,nchunx))
 
             if chunk_counter >= nchunx and poisoned : break
 
+        if not errorbit : 
+            wbar.close()
+            mih.close()
 
-        mih.close()
+            logger.debug('closing output queue')
+            #oQ.close()
 
-        logging.info('closing output queue')
-        oQ.close()
+            for mph in mphs : 
+                mph.join()
+            logger.debug('Wrapped up prediction handlers'.format(chunk_counter,nchunx))
 
-        for mph in mphs : 
-            mph.join()
-        logging.info('Wrapped up prediction handlers'.format(chunk_counter,nchunx))
-
-        pred_df=pd.concat(predframes,axis=0).reset_index(drop=True)
-        logging.info('concatenated predictions')
+            pred_df=pd.concat(predframes,axis=0).reset_index(drop=True)
+            logger.debug('concatenated predictions')
 
     else : #i.e. "single-core" (but not really) mode
+        #TODO : this should take the dataframe as an input (iterate rows)
         for batchsequencedf in ctxtiter(contexts,chunksize) : 
             raws=list()
             if nicking : nick_counter=0
@@ -598,7 +624,7 @@ if len(contexts) > 0 :
             )
 
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
-    logging.info('wrote predictions')
+    logger.debug('wrote predictions')
 
     if nicking : 
         nicking_paths=filter(lambda fp: fp.endswith('.csv') and fp.startswith('nick'),
@@ -611,7 +637,7 @@ if len(contexts) > 0 :
                     axis=0)
         nick=nick.reset_index(drop=True)
         nick.to_csv(os.path.join(out_dir,"nicking_full.csv"),index=False)
-    logging.info('repackaged nicking guides')
+    logger.debug('repackaged nicking guides')
 
     # the concatenated dataframe _WITH_ the features is about 3kb/row.
     # a database of 
