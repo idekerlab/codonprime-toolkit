@@ -499,12 +499,13 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                 suf='r'
             if not _context_has_sense_pam(ctxt) : continue
             outlist.append((
-                ctxt,
-                 v.to_dict() | {
+                 {
+                  'editseq' : ctxt ,
                   'design_type' : 'Flex' if is_flex(v) else 'Strict',
                   'AA_reference' : base_reference ,
-                  'NT_reference' : base_reference+'_'+'{:0>3}'.format(e)+suf
-                  }))
+                  'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
+                  } | v.to_dict()
+            ))
 
     return outlist
 
@@ -648,7 +649,7 @@ def get_multiple_local(file,blastdb_path=None) :
         procs=_get_core_count(limit=False)
         with mp.Pool(processes=procs) as p : 
             if logger.level >= logging.INFO :
-                blastdbcmd_necessaries=[ n for n in tqdm(p.imap(_acc_to_fetchable,uacc,desc='fetching nt sequences for accessions...'),total=len(uacc)) ]
+                blastdbcmd_necessaries=[ n for n in tqdm(p.imap(_acc_to_fetchable,uacc),total=len(uacc),desc='fetching nt sequences for accessions...') ]
             else : 
                 blastdbcmd_necessaries=[ n for n in p.imap(_acc_to_fetchable,uacc) ]
             #ordered, matching uacc
