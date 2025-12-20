@@ -2,34 +2,28 @@
 CodonPrime
 ===========
 
+..  |a| |b| |c|
 
-|a| |b| |c|
+..  .. |a| image:: https://img.shields.io/pypi/v/codonprime.svg
+..          :target: https://pypi.python.org/pypi/codonprime
 
-.. |a| image:: https://img.shields.io/pypi/v/codonprime.svg
-        :target: https://pypi.python.org/pypi/codonprime
+..  .. |b| image:: https://app.travis-ci.com/idekerlab/codonprime.svg
+..          :target: https://app.travis-ci.com/idekerlab/codonprime
 
-.. |b| image:: https://app.travis-ci.com/idekerlab/codonprime.svg
-        :target: https://app.travis-ci.com/idekerlab/codonprime
-
-.. |c| image:: https://readthedocs.org/projects/codonprime/badge/?version=latest
-        :target: https://codonprime.readthedocs.io/en/latest/?badge=latest
-        :alt: Documentation Status
-
-
-
+..  .. |c| image:: https://readthedocs.org/projects/codonprime/badge/?version=latest
+..          :target: https://codonprime.readthedocs.io/en/latest/?badge=latest
+..          :alt: Documentation Status
 
 Codon Prime
 
-
-* Free software: Apache Software License 2.0
-* Documentation: https://codonprime.readthedocs.io.
+.. * Documentation: https://codonprime.readthedocs.io.
 * Source code: https://github.com/idekerlab/codonprime
-
 
 
 Dependencies
 ------------
 
+* `Python 3.10 <https://python.org/>__
 * `requests <https://pypi.org/project/requests>`__
 * `biopython <https://pypi.org/project/biopython>`__
 * `pandas <https://pypi.org/project/pandas>`__
@@ -48,10 +42,10 @@ Dependencies
 * `matplotlib <https://pypi.org/project/matplotlib>`__
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
-Compatibility
+System requirements
 -------------
-
-* Python 3.10
+* Linux operating system, including Windows Subsystem for Linux.
+* Testing has been conducted on Ubuntu 24.04 LTS 
 
 Installation
 ------------
@@ -63,9 +57,11 @@ Installation
    pip install -r requirements_dev.txt
    make install
 
+The above should take no more than a few minutes.
 After this point, you can run CodonPrime in ``remote`` mode, which will fetch
-relevant sequence data from NCBI. However, it is **highly** recommended that you run
-the following to setup local sequence retrieval: 
+relevant sequence data from NCBI. As of version 0.1.1, this supports single
+amino-acid variants only (see below). For tabular/batch input, it is required
+to set up local sequence retrieval: 
 
 .. code-block::
    cd data
@@ -77,13 +73,10 @@ The above code will download the current NCBI human genome build and annotations
 and build a matching BLAST database. It will also package relevant annotations
 in a lightweight fashion for fast access. The whole process should not take more
 than a few minutes. After successful completion
-Should you wish, you can remove ``GRCh38_latest_genomic.fna.gz`` and ``GRCh38_latest_genomic.gff.gz`` without consequence.
-
-If you opt **not** to do so, any commands will require remote retrieval from NCBI,
-and tabular input will not function (although it is planned).
+Should you wish, you can remove ``data/GRCh38_latest_genomic.fna.gz`` and ``data/GRCh38_latest_genomic.gff.gz`` without consequence.
 
 .. note:: 
-   No support for non-human organisms so far.
+   No support for non-human reference sequences so far.
 
 
 
