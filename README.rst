@@ -60,7 +60,7 @@ sequence retrieval. This requires parts of the NCBI-BLAST+
 toolkit, for which you can find precompiled binaries at
 the `NCBI FTP site <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`_
 
-These must be in your `$PATH` for proper execution.
+These must be in your ``$PATH`` for proper execution.
 
 Then, execute the following : 
 
@@ -76,10 +76,6 @@ and build a matching BLAST database. It will also package relevant annotations
 in a lightweight fashion for fast access. The whole process should not take more
 than a few minutes.
 
-.. admonition:: Note
-
-   No support for non-human reference sequences so far.
-
 Demo
 -----
 For a quick use case,
@@ -88,7 +84,8 @@ For a quick use case,
 
     codonprime-cli.py --clinvar 9
 
-Will produce codonprime pegRNA candidates for the HFE C282Y variant.
+Will produce codonprime pegRNA candidates, and their
+corresponding predicted scores, for the HFE C282Y variant.
 These can be found in the `output` folder created in the
 current working directory. For instructions specifying target variants,
 output folder, etc. see below. Runtime is approximately 4m30s
@@ -101,7 +98,23 @@ For a larger-scale use case that **requires** local sequence retrieval,
     codonprime-cli.py --tabular data/demo_braf.txt
 
 will design variants for several amino-acid substitutions
-observed cancer. Runtime is approximately 23 minutes on the same machine.
+observed cancer. Runtime is approximately 23 minutes on the same machine;
+output is as described above.
+
+Notes
+^^^^^
+#. Areas of ongoing work :
+
+   #. Logging and output messages are being streamlined.
+   #. Performance enhancements
+   #. Summarized files of pegRNAs (e.g. $n$ per variant)
+
+#. This code is NOT designed to reproduce construction of the
+   first pegRNA library reported in Zhao et al. In the first instance,
+   it uses the transformer model introduced in this paper and not
+   available to the authors at the time. In the second, late-arising
+   issues with a small minority of pegRNA designs have been corrected
+   in this code base.
 
 Usage
 -----

@@ -125,6 +125,7 @@ ap.add_argument("--cores",
 
 ap.add_argument("--nicking",
                 action='store_true',
+                default=False,
                 help="""Additionally, design nicking guides for edit (PE3)
                 with DeepSpCas9 prediction.""")
 
@@ -151,7 +152,6 @@ def _bsdfiter(df,nicking,) :
     for i in range(df.shape[0]) :
         yield df.iloc[i],nicking
 
-#RESUME
 def _pes_closure(argtup) : 
     dfrow,nicking=argtup
     from codonprime import pegrna_design
@@ -317,12 +317,11 @@ def main(ap,args=None) :
         #_working_design_and_score(cframe,
                          num_proc_arg=ns.get('cores',3),
                          out_dir=out_dir,
-                         nicking=True,
+                         nicking=ns.get('nicking'),
                          ngsprimer=False,
                          run_ids=[0,],
                          model_root_dir=ns.get('model_root_dir')
                          )
-
 
 
 if __name__ == '__main__' :
