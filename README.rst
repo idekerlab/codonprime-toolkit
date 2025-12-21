@@ -76,7 +76,8 @@ and build a matching BLAST database. It will also package relevant annotations
 in a lightweight fashion for fast access. The whole process should not take more
 than a few minutes.
 
-.. note:: 
+.. admonition:: Note
+
    No support for non-human reference sequences so far.
 
 Demo
