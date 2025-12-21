@@ -40,12 +40,16 @@ Dependencies
 * `torch <https://pypi.org/project/torch>`__
 * `scikit-learn <https://pypi.org/project/scikit>`__
 * `matplotlib <https://pypi.org/project/matplotlib>`__
+
+Optional
+###########
+
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
 System requirements
 -------------
 * Linux operating system, including Windows Subsystem for Linux.
-* Testing has been conducted on Ubuntu 24.04 LTS 
+* Testing has been conducted on Ubuntu 24.04 LTS and Ubuntu 25.04
 
 Installation
 ------------
@@ -58,10 +62,19 @@ Installation
    make install
 
 The above should take no more than a few minutes.
-After this point, you can run CodonPrime in ``remote`` mode, which will fetch
-relevant sequence data from NCBI. As of version 0.1.1, this supports single
-amino-acid variants only (see below). For tabular/batch input, it is required
-to set up local sequence retrieval: 
+After this point, you can run CodonPrime for single
+amino-acid variants only, since reference sequence retrieval
+will rely on real-time sequence fetching (see below).
+
+
+For tabular/batch input, it is required to set up local
+sequence retrieval. This requires parts of the NCBI-BLAST+
+toolkit, for which you can find precompiled binaries at
+the `NCBI FTP site <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`_
+
+These must be in your `$PATH` for proper execution.
+
+Then, execute the following : 
 
 .. code-block::
    cd data
@@ -72,13 +85,28 @@ to set up local sequence retrieval:
 The above code will download the current NCBI human genome build and annotations,
 and build a matching BLAST database. It will also package relevant annotations
 in a lightweight fashion for fast access. The whole process should not take more
-than a few minutes. After successful completion
-Should you wish, you can remove ``data/GRCh38_latest_genomic.fna.gz`` and ``data/GRCh38_latest_genomic.gff.gz`` without consequence.
+than a few minutes.
 
 .. note:: 
    No support for non-human reference sequences so far.
 
+Demo
+-----
+For a quick use case,
+.. code-block::
+    codonprime-cli.py --clinvar 9
 
+Will produce codonprime pegRNA candidates for the HFE C282Y variant.
+These can be found in the `output` folder created in the
+current working directory. For instructions specifying target variants,
+output folder, etc. see below. Runtime is approximately 4m30s
+on an 16-core Ubuntu desktop with an AMD Ryzen™ 7 3700X×16 processor.
+
+For a larger-scale use case that **requires** local sequence retrieval,
+.. code-block::
+    codonprime-cli.py --tabular data/demo_braf.txt
+will design variants for several amino-acid substitutions
+observed cancer. Runtime is approximately 23 minutes on the same machine.
 
 .. Run **make** command with no arguments to see other build/deploy options including creation of Docker image
 

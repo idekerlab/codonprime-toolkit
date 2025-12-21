@@ -262,10 +262,11 @@ def main(ap,args=None) :
     if not os.path.isdir(ppp.DATA_PATH) : 
         raise FileNotFoundError("{} is not a directory.".format(ns['data']))
 
-    if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') and not ns['blastdb'].lower() == 'remote' : 
+    if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') and not any([ 
+        ns['blastdb'].lower() == 'remote',
+        ns.get('cosmic') is not None,
+        ns.get('clinvar') is not None, ]) : 
         raise FileNotFoundError("{} is not a valid BLAST database prefix.".format(ns['blastdb']))
-
-    
 
     if not ns.get('imports') :
         if ns.get('identifier') :
