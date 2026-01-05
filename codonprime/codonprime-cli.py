@@ -349,8 +349,12 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
         locallogger.debug('calculated predictions')
 
         avg_preds = pred_df.groupby("seq_id", as_index=False).mean(numeric_only=True)
+        print(pred_df.shape)
+        print(peg_df.shape)
         pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left",suffixes=['','_avg'])
-        pred_out = pd.concat([pred_out,peg_df],axis=1)
+        print(pred_out.shape)
+        pred_out = pd.merge(pred_out,peg_df.set_index(pred_out.index),left_index=True,right_index=True)
+        print(pred_out.shape)
         #pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
         locallogger.debug('wrote predictions')
 
@@ -638,7 +642,6 @@ if len(contexts) > 0 :
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
     logger.info('wrote predictions')
 
-
     if nicking : 
         nicking_paths=filter(lambda fp: fp.endswith('.csv') and fp.startswith('nick'),
                              os.listdir('/tmp/'))
@@ -650,33 +653,4 @@ if len(contexts) > 0 :
                     axis=0)
         nick=nick.reset_index(drop=True)
         nick.to_csv(os.path.join(out_dir,"nicking_full.csv"),index=False)
-    logger.info('repackaged nicking guides')
-
-    # the concatenated dataframe _WITH_ the features is about 3kb/row.
-    # a database of 
-    # so, 1M rows is about 3GB
-    # something like 10-100k rows seems reasonable as a job packet
-    # let's also say that a dataset becomes a problem at 4GB.
-    # this means we don't want to be holding more than 1M rows in memory
-    # this means that a good number of _contexts_ to pass is probably 100 ( a shade conservative)
-
-
-
-    # the next thing to to is to get runtimes for each step, operating
-    # on a single frame en masse
-
-    # times : 
-    # pegrna raw generation  : this is going fast (0s) but there is clearly a low-core-number sweet spot
-    # feature calculation : 19s for 80k guide RNAs (!), single process (but something underneath is parallelized)
-    # scoring calculation : 1m44 for 80k guide RNAs, single process ( " ) 
-
-
-    #design_and_score(batchsequencedf,
-    #_working_design_and_score(batchsequencedf,
-                     #num_proc_arg=ns.get('cores',3),
-                     #out_dir=out_dir,
-                     #nicking=True,
-                     #ngsprimer=False,
-                     #run_ids=[0,],
-                     #model_root_dir=ns.get('model_root_dir')
-                     #)
+        logger.info('repackaged nicking guides')
