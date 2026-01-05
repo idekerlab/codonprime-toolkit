@@ -613,9 +613,16 @@ def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=None) :
 
     return seq_strs
 
-def get_multiple_local(file,blastdb_path=None) : 
+def get_multiple_local(table,blastdb_path=None) : 
     if blastdb_path is None : blastdb_path = BLASTDB_PATH
-    df=pd.read_csv(file,sep='\t').rename(columns=str.lower)
+    if type(table) == str : 
+        df=pd.read_csv(table,sep='\t').rename(columns=str.lower)
+    elif type(table) == pd.DataFrame :
+        df=table.copy()
+    else : 
+        raise ValueError('`table` must be a pandas DataFrame or a string encoding a file path')
+
+
     coldiff={'site','installed','identifier'}-set(df.columns)
     if len(coldiff) > 0 : 
         raise ValueError('The following columns were not found in tabular input : {}'.format(repr(coldiff)))
@@ -672,10 +679,9 @@ def get_multiple_local(file,blastdb_path=None) :
     with mp.Pool(processes=procs) as p : 
         contexts=p.starmap(core_context_generation,jobs)
     from functools import reduce
-    return reduce(list.__add__,contexts)
+    contexts=reduce(list.__add__,contexts)
 
-
-
+    return contexts
 
     
 # this line gets you the relevant coordinates of a gene under

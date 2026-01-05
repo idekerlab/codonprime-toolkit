@@ -190,6 +190,13 @@ if __name__ == '__main__' :
         logger.setLevel(logging.INFO)
 
 
+_feature_columns=[
+    'Correction_Length','RTlength', 'PBSlength', 'extlength', 'RToverhanglength',
+       'nGC_PBS', 'nGC_RTT', 'nGC_ext', 'nGC_RHA', 'fGC_PBS', 'fGC_RTT',
+       'fGC_ext', 'fGC_RHA', 'Tm_PBS', 'Tm_RTT', 'DeepSpCas9_score','pam_disrupted',
+    ]
+
+
 # if there is an argument parsing issue, it's better to 
 # do the imports after the arguments have been parsed
 import json
@@ -309,11 +316,6 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
             from sklearn.svm import SVR
             from sklearn.preprocessing import MaxAbsScaler
             scaler,est=pickle.load(f)
-        keepers=[
-        'Correction_Length','RTlength', 'PBSlength', 'extlength', 'RToverhanglength',
-           'nGC_PBS', 'nGC_RTT', 'nGC_ext', 'nGC_RHA', 'fGC_PBS', 'fGC_RTT',
-           'fGC_ext', 'fGC_RHA', 'Tm_PBS', 'Tm_RTT', 'DeepSpCas9_score',
-        ]
 
     #NOTE this is going to just use the first run_id
 
@@ -330,9 +332,10 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
             outQ.put(peg_df)
             continue
         peg_df=pegrna_design.compute_pegRNA_features(peg_df)
+        peg_df['pam_disrupted']=peg_df.RTT_rc.apply(pam_disrupted)
 
         if triage is not None : 
-            pred_scores=est.predict(scaler.fit_transform(peg_df[keepers]))
+            pred_scores=est.predict(scaler.fit_transform(peg_df[_feature_columns]))
             peg_df['tmp_pred_scores']=pred_scores
             peg_df['tmp_seqrank']=peg_df.groupby('Seq_name').tmp_pred_scores.rank(ascending=False,method='min')
             rankthresh=abs(triage)*10
@@ -346,12 +349,16 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
         locallogger.debug('calculated predictions')
 
         avg_preds = pred_df.groupby("seq_id", as_index=False).mean(numeric_only=True)
-        pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left")
-        pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
+        pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left",suffixes=['','_avg'])
+        pred_out = pd.concat([pred_out,peg_df],axis=1)
+        #pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
         locallogger.debug('wrote predictions')
 
         outQ.put(pred_out)
         locallogger.debug('dumped')
+
+def pam_disrupted(rtt_rc) : 
+    return rtt_rc.upper()[4:6] != 'GG'
 
 
 def triage_scores_st(rawdf,datapath) : 
@@ -360,13 +367,8 @@ def triage_scores_st(rawdf,datapath) :
     from sklearn.preprocessing import MaxAbsScaler
     with open(os.path.join(datapath,'triage_model.pickle'),'rb') as f : 
         scaler,est=pickle.load(f)
-    keepers=[
-    'Correction_Length','RTlength', 'PBSlength', 'extlength', 'RToverhanglength',
-       'nGC_PBS', 'nGC_RTT', 'nGC_ext', 'nGC_RHA', 'fGC_PBS', 'fGC_RTT',
-       'fGC_ext', 'fGC_RHA', 'Tm_PBS', 'Tm_RTT', 'DeepSpCas9_score',
-    ]
 
-    ft=scaler.fit_transform(rawdf[keepers])
+    ft=scaler.fit_transform(rawdf[_feature_columns])
     predvals=est.predict(ft)
 
     return predvals
@@ -440,7 +442,18 @@ if __name__ == '__main__' :
             logger.info('Fetching from local blast database (this may take some time)...')
             tabular_fp=ns.get('table_file_name')
             # TODO : below needs to throw a warning if AA variants get dropped
-            contexts=ppp.get_multiple_local(tabular_fp,blastdb_path=ns['blastdb'])
+            intable=pd.read_csv(tabular_fp,sep='\t').rename(columns=str.lower)
+            if 'reference' not in intable.columns : 
+                intable['reference']=intable.identifier.astype(str)+'_'+intable.site.astype(str)+'_'+intable.installed.astype(str)
+            unique_input_aa_refs=set(intable.reference.unique())
+            contexts=ppp.get_multiple_local(intable,blastdb_path=ns['blastdb'])
+            unique_context_aa_refs={ c['AA_reference'] for c in contexts }
+            
+            if unique_input_aa_refs != unique_context_aa_refs :
+                logger.warning("""The following AA mutations were lost during NT context generation,
+                                  probably due to a lack of available PAM sites : {}""".format(
+                                ', '.join(sorted(list(unique_input_aa_refs - unique_context_aa_refs)))))
+
             logger.info('    Done.')
         case 'imports'  :
             pass
@@ -601,6 +614,8 @@ if len(contexts) > 0 :
                         pd.concat(raws,axis=0).reset_index(drop=True),
                         )
 
+        bigfeat['pam_disrupted']=bigfeat.RTT_rc.apply(pam_disrupted)
+
         pred_scores=triage_scores_st(bigfeat,ppp.DATA_PATH)
         bigfeat['tmp_pred_scores']=pred_scores
         bigfeat['tmp_seqrank']=bigfeat.groupby('Seq_name').tmp_pred_scores.rank(ascending=False,method='min')
@@ -622,6 +637,7 @@ if len(contexts) > 0 :
 
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv"), index=False)
     logger.info('wrote predictions')
+
 
     if nicking : 
         nicking_paths=filter(lambda fp: fp.endswith('.csv') and fp.startswith('nick'),
