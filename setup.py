@@ -44,7 +44,9 @@ requirements = ['requests',
                 'tqdm',
                 'torch',
                 'scikit-learn',
-                'matplotlib']
+                'matplotlib',
+                'Levenshtein',
+]
 
 setup_requirements = [ ] # not used
 
