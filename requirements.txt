@@ -15,5 +15,6 @@ tqdm
 torch
 scikit-learn
 matplotlib
+levenshtein
 
 

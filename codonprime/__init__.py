@@ -16,6 +16,7 @@ logging.basicConfig(
         encoding='utf-8',
         )
 logger=logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 MAX_NUM_CORES=6
 
 import multiprocessing as mp

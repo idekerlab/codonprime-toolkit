@@ -571,7 +571,7 @@ def pegRNA_searching(
                                   startposition + protospacerlength - 3 + len(RTseq[rto])]
 
                 rows.append({
-                    'Seq_name': name,
+                    'AA_reference': name,
                     'Input_Sequence': sequence,
                     'Original_Sequence': original_seq,
                     'Edited_Sequence': edited_seq,
