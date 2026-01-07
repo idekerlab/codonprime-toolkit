@@ -735,8 +735,8 @@ def _starccg(ccg_args) :
 
 def _contexts_from_dataframe(frame) : 
     jobs=[ (r.site,r.installed,r.identifier,r['reference'],r.nt_original,r.nt_installed) for x,r in frame.iterrows()]
-    #procs=len(os.sched_getaffinity(0))
-    procs=4
+    procs=len(os.sched_getaffinity(0))
+    #procs=4
     with mp.Pool(processes=procs) as p : 
         contexts=[ x for x in tqdm(p.imap_unordered(_starccg,jobs),total=len(jobs)) ]
     from functools import reduce

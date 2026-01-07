@@ -72,6 +72,7 @@ def sanitize(catted) :
 def chunker(chunk) :
     aframe=pd.DataFrame(list(chunk.attribute.apply(expand_attributes).values)).set_axis(chunk.index,axis=0)
     catted=pd.concat([chunk,aframe],axis=1,ignore_index=False)
+    catted=catted[ catted.seqname.str.startswith('NC') ].copy()
 
     return  catted
 
