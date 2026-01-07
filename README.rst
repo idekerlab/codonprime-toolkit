@@ -46,6 +46,7 @@ Dependencies
 * `torch <https://pypi.org/project/torch>`__
 * `scikit-learn <https://pypi.org/project/scikit>`__
 * `matplotlib <https://pypi.org/project/matplotlib>`__
+* `Levenshtein <https://pypi.org/project/Levenshtein>`__
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
 Compatibility
