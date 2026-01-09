@@ -374,7 +374,7 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
         pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left",suffixes=['','_avg'])
         pred_out = pd.merge(pred_out,peg_df.set_index(pred_out.index),left_index=True,right_index=True)
         #pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
-        locallogger.debug('wrote predictions')
+        #locallogger.debug('wrote predictions')
 
         outQ.put(pred_out)
         locallogger.debug('dumped')
@@ -474,23 +474,23 @@ if __name__ == '__main__' :
             if not ppp.validate_dest(installed) :
                 raise ValueError('Destination AA must be a single-letter amino acid code or asterisk (given : {})'.format(installed))
 
+            single_args=dict(identifier=identifier,
+                             res_number=site,
+                             dest_aa=installed,
+                             nt_original=ns.get('nt_original',''),
+                             nt_installed=ns.get('nt_installed',''),
+                             reference=reference,
+                             nts_are_strand_aware=True,
+                            )
+
             if ns.get('blastdb') == 'remote' :
                 logger.info('Fetching from NCBI Entrez...')
-                contexts=ppp.get_single_remote(
-                        identifier,
-                        site,
-                        installed,
-                        reference=reference
-                        )
+                contexts=ppp.get_single_remote(mode='remote',**single_args)
                 logger.info('    Done.')
 
             else :
                 logger.info('Fetching from local blast database...')
-                contexts=ppp.get_single_local(identifier,
-                                              site,
-                                              installed,
-                                              reference=reference,
-                                              )
+                contexts=ppp.get_single(mode='local',**single_args)
                 logger.info('    Done.')
 
         case 'cosmic' :
@@ -510,14 +510,14 @@ if __name__ == '__main__' :
             maf_fp=ns.get('maf_file_name')
             maf_use_xscript_for_reference=ns.get('use_xscript_for_reference',False)
             intable=pd.read_csv(maf_fp,sep='\t',comment='#')
-            contexts=ppp.get_maf_local(intable,blastdb_path=ns['blastdb'],use_xscript_for_reference=maf_use_xscript_for_reference)
+            contexts=ppp.get_metatabular_local(intable,table_type='maf',blastdb_path=ns['blastdb'],use_xscript_for_reference=maf_use_xscript_for_reference)
             logger.info('    Done.')
 
         case 'tabular' | 't' :
             logger.info('Identifiying nucleotide contexts (this may take some time)...')
             tabular_fp=ns.get('table_file_name')
             intable=pd.read_csv(tabular_fp,sep='\t').rename(columns=str.lower)
-            contexts=ppp.get_tabular_local(intable,blastdb_path=ns['blastdb'])
+            contexts=ppp.get_metatabular_local(intable,table_type='house',blastdb_path=ns['blastdb'])
             logger.info('    Done.')
         case 'imports'  :
             pass

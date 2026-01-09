@@ -165,6 +165,11 @@ def primesequenceparsing(sequence: str) -> object:
 
     editposition_left = len(five_prime_seq)
     editposition_right = len(three_prime_seq)
+
+    if mutation_type in {'1bpReplacement','MultibpReplacement'} : # MK 1/9/26
+        edited_seq=edited_seq.upper()
+        edited_seq=''.join([ ce if co == ce else ce.lower() for co,ce in zip(original_seq,edited_seq) ])
+
     return original_base, edited_base, original_seq, edited_seq, editposition_left, editposition_right, mutation_type, correction_length, basebefore_temp, baseafter_temp
 
 

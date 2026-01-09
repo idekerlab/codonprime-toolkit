@@ -10,6 +10,7 @@ import Bio.Align
 from lxml import etree
 from io import StringIO
 from subprocess import call,run
+import codonprime
 from codonprime import mp,_get_core_count,logging,logger,tqdm
 import numpy as np
 from itertools import product
@@ -22,8 +23,8 @@ import http
 import re
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
-BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data/blastdb/hg38"))
-DATA_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data"))
+BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],"../data/blastdb/hg38"))
+DATA_PATH=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],"../data"))
 SUB_WIN_LIMIT=30
 
 ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
@@ -342,10 +343,6 @@ def parse_clinvar_long(clinvar_variant_name) :
 
     transcript=clinvar_variant_name.split('.')[0] # will be versionless
 
-    #FIXME should not use local stuff for this!
-    rna=load_gff('rna')
-    strand=rna[ rna.transcript_id.apply(_versionless).eq(transcript) ].iloc[0].strand
-
     protchange=clinvar_variant_name.split('p.')[-1][:-1]
     start_aa=aa_symbol_convert.get(protchange[:3],'UNK_AA')
     installed_aa=aa_symbol_convert.get(protchange[-3:],'UNK_AA')
@@ -353,16 +350,14 @@ def parse_clinvar_long(clinvar_variant_name) :
 
     nt_original,nt_installed=parse_cds_change(clinvar_variant_name)
 
-    if strand == '-' : 
-        nt_original=qrc(nt_original)
-        nt_installed=qrc(nt_installed)
-
-    return (transcript,res_no,installed_aa,nt_original,nt_installed)
+    return dict(identifier=transcript,res_number=res_no,
+                dest_aa=installed_aa,nt_original=nt_original,
+                nt_installed=nt_installed,nts_are_strand_aware=False)
 
 def get_from_clinvar(clinvar_identifier) : 
     if smells_like_transcript_accession(clinvar_identifier) : 
-        return get_single_remote(*parse_clinvar_long(clinvar_identifier))
-    return get_single_remote(*from_clinvar_xml(clinvar_identifier))
+        return get_single(mode='remote',**parse_clinvar_long(clinvar_identifier))
+    return get_single(mode='remote',**from_clinvar_xml(clinvar_identifier))
 
 def parse_hgvsp_short(hgvsp_short) :
 
@@ -376,6 +371,9 @@ def parse_hgvsp_short(hgvsp_short) :
 def parse_hgvsp_long(hgvsp_long) :
 
     m=re.search(r'p\.([A-Za-z]+)([0-9]+)([A-Za-z\*]+)',hgvsp_long)
+
+    if m is None : return ('UNK_AA',-1,'UNK_AA')
+
     protchange=m.groups()
     start_aa=aa_symbol_convert.get(protchange[0],'UNK_AA')
     installed_aa=aa_symbol_convert.get(protchange[-1],'UNK_AA')
@@ -420,15 +418,9 @@ def get_from_cosmic(cosmic_identifier) :
     time.sleep(1e-2)
     esearch_results=Entrez.read(esr)
 
-    #FIXME should not use local stuff for this!
     protein_id=_versionless(esearch_results['IdList'][0])
-    cds=load_gff('cds')
-    strand=cds[ cds.Name.apply(_versionless).eq(protein_id) ].iloc[0].strand
-    if strand == '-' : 
-        nt_original=qrc(nt_original)
-        nt_installed=qrc(nt_installed)
 
-    return get_single_remote(protein_id,res_no,installed_aa,nt_original=nt_original,nt_installed=nt_installed)
+    return get_single(protein_id,res_no,installed_aa,nt_original=nt_original,nt_installed=nt_installed,nts_are_strand_aware=False)
 
 def core_remote_retrieval(identifier,res_number,dest_aa) : 
     if smells_like_protein_accession(identifier) : 
@@ -463,8 +455,6 @@ def _context_rc(context) :
         ')',
         qrc(grps[0]),
         ])
-
-
 
 
 def _str_find_all(S,sub) : 
@@ -534,17 +524,17 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
 
     return outlist
 
-def get_single_remote(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None) : 
-    guts=core_remote_retrieval(identifier,res_number,dest_aa)
-    hs=HybridSequence(**guts)
-    cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
-    return cgs
 
-def get_single_local(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None) : 
+def get_single(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None,nts_are_strand_aware=False,mode='remote') : 
     logger.debug('    Retrieving sequence information...')
-    guts=core_local_retrieval_single(identifier,res_number,dest_aa)
+    if mode == 'remote' : 
+        guts=core_remote_retrieval(identifier,res_number,dest_aa)
     logger.debug('    Organizing sequence information...')
     hs=HybridSequence(**guts)
+    if guts['strand'] == '-' and not nts_are_strand_aware :
+        logger.debug('   Minus-strand nucleotides supplied without strand awareness')
+        nt_original=qrc(nt_original)
+        nt_installed=qrc(nt_installed)
     logger.debug('    Generating contexts...')
     cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
     logger.debug('    Done.')
@@ -691,58 +681,76 @@ def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=None) :
 
 def _maf_prep(maf,use_xscript_for_reference=False) :
 
-    if ('NCBI_Build' in maf.columns) and not (maf.iloc[0].NCBI_Build.lower() in {'hg18','grch38'}) : 
-        logger.warning("""{} appears to refer to something other than the hg18/GRCh38 genome build.
-        If this is intended, make sure you are using an appropriate blast database!""".format(maf.iloc[0].NCBI_Build))
 
     if type(maf) == str : 
-        df=pd.read_csv(maf,sep='\t').rename(columns=str.lower)
+        df=pd.read_csv(maf,sep='\t',comment='#')
     elif type(maf) == pd.DataFrame :
         df=maf.copy()
     else : 
         raise ValueError('`maf` must be a pandas DataFrame or a string encoding a file path')
 
-    peek_xscript=maf['Transcript_ID'].iloc[0]
+    if ('NCBI_Build' in df.columns) and not (df.iloc[0].NCBI_Build.lower() in {'hg18','grch38'}) : 
+        logger.warning("""{} appears to refer to something other than the hg18/GRCh38 genome build.
+        If this is intended, make sure you are using an appropriate blast database!""".format(df.iloc[0].NCBI_Build))
+
+    df['Hugo_Symbol']=df.Hugo_Symbol.where(~df.Hugo_Symbol.isnull(),'!MISSING SYMBOL')
+    df=df.dropna(subset=['HGVSp'])
+
+    peek_xscript=df['Transcript_ID'].iloc[0]
     if smells_like_transcript_accession(peek_xscript) : 
-        maf['xscript']=maf.Transcript_ID.apply(_versionless)
+        df['xscript']=df.Transcript_ID.apply(_versionless)
     elif smells_like_ensembl_transcript(peek_xscript) : 
         enst2x=load_converter('enst2x')
-        maf['xscript']=maf.Transcript_ID.map(enst2x)
+        df['xscript']=df.Transcript_ID.map(enst2x)
     else : 
         raise ValueError('Could not determine transcript identification format from identifier {}'.format(peek_xscript))
 
-   #if 'RefSeq' in maf.columns :
-   #    maf['xscript']=np.where(
-   #            ~maf.xscript.isnull(),
-   #            maf.xscript,
-   #            maf.RefSeq.apply(lambda x : _versionless(x.split(';')[0]) if type(x) == str else 'ERR'),
+   #if 'RefSeq' in df.columns :
+   #    df['xscript']=np.where(
+   #            ~df.xscript.isnull(),
+   #            df.xscript,
+   #            df.RefSeq.apply(lambda x : _versionless(x.split(';')[0]) if type(x) == str else 'ERR'),
    #            )
 
     x2p=load_converter('x2p')
-    maf['identifier']=maf.xscript.map(x2p)
+    df['identifier']=df.xscript.map(x2p)
 
-    bad_xscript_frame=maf[ maf.identifier.isnull() | maf.identifier.eq('ERR') ]
-    if bad_xscript_frame.shape[0] > 0 : 
-        logger.warning("""Found the following unmappable AA variants: \n{}\n Omitting.""".format('\n'.join(
-            [ r.Transcript_ID + ' ('+r.Hugo_Symbol+') ' +r.HGVSp for r in bad_xscript_frame.itertuples() ])))
+    bad_xscript_frame=df[ df.identifier.isnull() | df.identifier.eq('ERR') ]
+    nbads=bad_xscript_frame.shape[0]
+    if nbads > 0 : 
+        if nbads < 11 : 
+            logger.warning("""Found the following {} unmappable AA variants: \n{}\n Omitting.\n""".format(nbads,'\n'.join(
+                [ r.Transcript_ID + ' ('+r.Hugo_Symbol+') ' +r.HGVSp for r in bad_xscript_frame.itertuples() ])))
+        else : 
+            logger.warning("""Found the {} unmappable AA variants.\n Omitting.\n""".format(nbads))
 
-
-    maf=maf[ ~maf.identifier.isnull() & maf.identifier.ne('ERR') ].copy()
+    df=df[ ~df.identifier.isnull() & df.identifier.ne('ERR') ].copy()
 
     prot_goods=pd.DataFrame(
-            data=list(maf.HGVSp.apply(parse_hgvsp_long).values),
+            data=list(df.HGVSp.apply(parse_hgvsp_long).values),
             columns=['original_aa','site','installed'],
-            index=maf.index,
+            index=df.index,
             )
-    maf=maf.join(prot_goods)
-    maf['nt_original']=maf.Reference_Allele
-    maf['nt_installed']=np.where(maf.Reference_Allele != maf.Tumor_Seq_Allele1,maf.Tumor_Seq_Allele1,maf.Tumor_Seq_Allele2)
-    if ('reference' not in maf.columns) and use_xscript_for_reference : 
-        maf['reference']=maf.Transcript_ID.apply(_versionless)+'_'+maf.original_aa+maf.site.astype(str)+maf.installed
-    elif ('reference' not in maf.columns): 
-        maf['reference']=maf.Hugo_Symbol+'_'+maf.original_aa+maf.site.astype(str)+maf.installed
+    df=df.join(prot_goods)
+    df['nt_original']=df.Reference_Allele
+    df['nt_installed']=np.where(df.Reference_Allele != df.Tumor_Seq_Allele1,df.Tumor_Seq_Allele1,df.Tumor_Seq_Allele2)
+    if ('reference' not in df.columns) and use_xscript_for_reference : 
+        df['reference']=df.Transcript_ID.apply(_versionless)+'_'+df.original_aa+df.site.astype(str)+df.installed
+    elif ('reference' not in df.columns): 
+        df['reference']=df.Hugo_Symbol+'_'+df.original_aa+df.site.astype(str)+df.installed
 
-    return maf
+    predupclean=df.shape[0]
+    df=df.drop_duplicates(subset=['reference','nt_original','nt_installed'])
+    postdupclean=df.shape[0]
+
+    if predupclean > postdupclean : 
+        logger.warning("""Dropped {} instances of duplicated variants.
+                       While AA variants with different installed NT sequences are 
+                       not considered duplicates here, they will be so considered during
+                       summarization, and you may note Strict/Flex definitions
+                       are not handled as you would expect.""".format(predupclean-postdupclean))
+
+    return df
     
 
 def _tabular_prep(table) : 
@@ -794,14 +802,19 @@ def _contexts_from_dataframe(frame) :
 
     return contexts
 
-
-def get_tabular_local(table,blastdb_path=None) : 
+def get_metatabular_local(table,table_type='house',blastdb_path=None,use_xscript_for_reference=False) : 
     if blastdb_path is None : blastdb_path = BLASTDB_PATH
 
-    df=_tabular_prep(table)
+    match table_type.lower() : 
+        case 'house' | 'h' :  
+            df=_tabular_prep(table)
+        case 'maf' | 'm' : 
+            df=_maf_prep(table,use_xscript_for_reference=use_xscript_for_reference)
+        case _ :
+            raise ValueError('Unable to interpret table_type {}'.format(table_type))
+
     setup_hybridseqs_batch(np.unique(df.identifier.values),blastdb_path=blastdb_path)
     logger.info('    Finished setting up sequence data.')
-
     for x,r in df.iterrows() : 
         ui=r.identifier
         rn=r.reference
@@ -819,33 +832,8 @@ def get_tabular_local(table,blastdb_path=None) :
                           probably due to a lack of available PAM sites : {}""".format(
                         ', '.join(sorted(list(unique_input_aa_refs - unique_context_aa_refs)))))
 
-    return contexts
-
-def get_maf_local(maf,blastdb_path=None,use_xscript_for_reference=False) : 
-    if blastdb_path is None : blastdb_path = BLASTDB_PATH
-
-    df=_maf_prep(maf,use_xscript_for_reference=use_xscript_for_reference)
-    setup_hybridseqs_batch(np.unique(df.identifier.values),blastdb_path=blastdb_path)
-    logger.info('    Finished setting up sequence data.')
-
-    for x,r in df.iterrows() : 
-        ui=r.identifier
-        rn=r.reference
-        if not os.path.exists('/tmp/{}.pickle'.format(ui)) : 
-            logger.warning('Exons could not be located for {} (accession {}). Omitting.'.format(rn,ui))
-
-    logger.info('    Generating contexts...')
-    contexts=_contexts_from_dataframe(df)
-
-    unique_input_aa_refs=set(df.reference.unique())
-    unique_context_aa_refs={ c['AA_reference'] for c in contexts }
-    if unique_input_aa_refs != unique_context_aa_refs :
-        logger.warning("""The following AA mutations were lost during NT context generation,
-                          probably due to a lack of available PAM sites : {}""".format(
-                        ', '.join(sorted(list(unique_input_aa_refs - unique_context_aa_refs)))))
-
-    logger.info('    Generated contexts for {} variants.'.format(
-                len(unique_context_aa_refs),
+    logger.info('    Generated {} contexts for {} variants.'.format(
+                len(contexts),len(unique_context_aa_refs),
                 ))
 
     return contexts
@@ -1261,6 +1249,28 @@ class HybridSequence(object) :
             if ( pamat + 3 >= variant.nt_start+offset) and np.abs(variant.nt_start+offset - pamat) < max_dist : 
                 outpams.append((pam,'-'))
         return outpams
+
+    def pam_for_spacer(self,spacer: str,multiple=False) :
+
+        if multiple : mres=list()
+        for query,strand in zip([spacer,qrc(spacer)],['+','-']) : 
+
+            if strand == '+' :
+                idx2pam=lambda i : i+20
+            else :
+                idx2pam=lambda i : i-1
+
+            for where_spacer_start in _str_find_all(self.ntseq,query) : 
+                if where_spacer_start > 0 : 
+                    pamloc=idx2pam(where_spacer_start)
+                    if multiple :
+                        mres.append((pamloc,strand))
+                    else :
+                        return (pamloc,strand)
+
+        if multiple : return mres
+        return (-1,'?')
+        
 
     def permute(self,variant,pam,pam_strand,nsublimit=3,allow4=False,sub_win_limit=30) : 
         """ Design alternative variants based on near-PAM permutations guided by Li's rules"""
