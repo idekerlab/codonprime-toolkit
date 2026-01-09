@@ -156,8 +156,7 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
     sp.add_argument("--nicking",**nicking_kwargs)
     sp.add_argument("--processes",'--proc',
                     type=int,
-                    default=3,
-                    help="""Number of simultaneous processes to run. Default value is 3."""
+                    help="""Number of simultaneous processes to run. Default value is machine core count -1."""
                     )
     sp.add_argument('--n_summary',type=int,action='store',default=10,
                     help="""Number of guides to be included in the summary file
@@ -440,7 +439,8 @@ def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) :
 contexts=list()
 if __name__ == '__main__' : 
 
-    num_proc_arg=ns.get('processes',3)
+    num_proc_arg=ns.get('processes',_get_core_count())
+    if num_proc_arg is None : num_proc_arg=_get_core_count()
     if num_proc_arg > 1 or ns.get('prevent_secret_parallelism') : 
         os.environ['MKL_NUM_THREADS']='1'
         os.environ['OMP_NUM_THREADS']='1'
@@ -467,8 +467,6 @@ if __name__ == '__main__' :
             reference=ns.get('reference')
             if reference is None :
                 reference='_'.join([identifier,str(site),str(installed)])
-
-
             if not ppp.validate_site(site) :
                 raise ValueError('Site must be interpretable as a positive integer (given : {})'.format(site))
             if not ppp.validate_dest(installed) :
@@ -485,7 +483,7 @@ if __name__ == '__main__' :
 
             if ns.get('blastdb') == 'remote' :
                 logger.info('Fetching from NCBI Entrez...')
-                contexts=ppp.get_single_remote(mode='remote',**single_args)
+                contexts=ppp.get_single(mode='remote',**single_args)
                 logger.info('    Done.')
 
             else :

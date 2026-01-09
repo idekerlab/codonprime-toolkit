@@ -10,6 +10,7 @@ ntests=`wc -l cli_tests.txt| cut -d' ' -f1`
 
 for (( i=${startat} ; i <= ${ntests}; i++))  ;
 do
+    rm -rf output
     echo $i"/"$ntests
     command=`sed -n ${i}p cli_tests.txt`
     echo $command

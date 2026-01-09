@@ -21,7 +21,7 @@ MAX_NUM_CORES=6
 
 import multiprocessing as mp
 import os
-def _get_core_count(limit=True) -> int:
+def _get_core_count(limit=False) -> int:
     """
     Get number of accessible cores up to MAX_NUM_CORES
 
@@ -38,7 +38,7 @@ def _get_core_count(limit=True) -> int:
             cpu_count = MAX_NUM_CORES
     if limit :
         return min(cpu_count, MAX_NUM_CORES)
-    return MAX_NUM_CORES
+    return max(1,cpu_count-1)
 
 from tqdm.auto import tqdm
 

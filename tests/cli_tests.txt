@@ -4,6 +4,7 @@ python ../codonprime/codonprime-cli.py direct -i NM_004985 -s 12 -n V
 python ../codonprime/codonprime-cli.py direct -i NP_004976 -s 12 -n V
 python ../codonprime/codonprime-cli.py tabular ../data/demo.txt
 python ../codonprime/codonprime-cli.py tabular ../data/demo_braf.txt
+python ../codonprime/codonprime-cli.py maf ../data/q10.maf
 python ../codonprime/codonprime-cli.py direct -i KRAS -s 12 -n V --blastdb remote
 python ../codonprime/codonprime-cli.py direct -i 3845 -s 12 -n V --blastdb remote
 python ../codonprime/codonprime-cli.py direct -i NM_004985 -s 12 -n V --blastdb remote

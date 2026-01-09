@@ -527,8 +527,16 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
 
 def get_single(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None,nts_are_strand_aware=False,mode='remote') : 
     logger.debug('    Retrieving sequence information...')
-    if mode == 'remote' : 
-        guts=core_remote_retrieval(identifier,res_number,dest_aa)
+
+
+    match mode.lower() : 
+        case 'remote' : 
+            guts=core_remote_retrieval(identifier,res_number,dest_aa)
+        case 'local' :
+            guts=core_local_retrieval_single(identifier,res_number,dest_aa)
+        case _ :
+            raise ValueError('"mode" must be "local" or "remote"')
+    
     logger.debug('    Organizing sequence information...')
     hs=HybridSequence(**guts)
     if guts['strand'] == '-' and not nts_are_strand_aware :
@@ -722,7 +730,7 @@ def _maf_prep(maf,use_xscript_for_reference=False) :
             logger.warning("""Found the following {} unmappable AA variants: \n{}\n Omitting.\n""".format(nbads,'\n'.join(
                 [ r.Transcript_ID + ' ('+r.Hugo_Symbol+') ' +r.HGVSp for r in bad_xscript_frame.itertuples() ])))
         else : 
-            logger.warning("""Found the {} unmappable AA variants.\n Omitting.\n""".format(nbads))
+            logger.warning("""Found {} unmappable AA variants.\n Omitting.\n""".format(nbads))
 
     df=df[ ~df.identifier.isnull() & df.identifier.ne('ERR') ].copy()
 
@@ -747,7 +755,7 @@ def _maf_prep(maf,use_xscript_for_reference=False) :
         logger.warning("""Dropped {} instances of duplicated variants.
                        While AA variants with different installed NT sequences are 
                        not considered duplicates here, they will be so considered during
-                       summarization, and you may note Strict/Flex definitions
+                       summarization, and you may notice that Strict/Flex definitions
                        are not handled as you would expect.""".format(predupclean-postdupclean))
 
     return df
