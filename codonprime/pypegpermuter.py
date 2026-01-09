@@ -66,28 +66,21 @@ codon_chart={
 decodon_chart={ vv : k for k,v in codon_chart.items() for vv in v }
 
 aa_symbol_convert={
- 'Ala' : 'A' ,
- 'Cys' : 'C' ,
- 'Asp' : 'D' ,
- 'Glu' : 'E' ,
- 'Phe' : 'F' ,
- 'Gly' : 'G' ,
- 'His' : 'H' ,
- 'Ile' : 'I' ,
- 'Lys' : 'K' ,
- 'Leu' : 'L' ,
- 'Met' : 'M' ,
- 'Asn' : 'N' ,
- 'Pro' : 'P' ,
- 'Gln' : 'Q' ,
- 'Arg' : 'R' ,
- 'Ser' : 'S' ,
- 'Thr' : 'T' ,
- 'Trp' : 'W' ,
- 'Tyr' : 'Y' ,
- 'Val' : 'V' ,
+ 'Ala' : 'A' , 'Cys' : 'C' , 'Asp' : 'D' , 'Glu' : 'E' , 'Phe' : 'F' ,
+ 'Gly' : 'G' , 'His' : 'H' , 'Ile' : 'I' , 'Lys' : 'K' , 'Leu' : 'L' ,
+ 'Met' : 'M' , 'Asn' : 'N' , 'Pro' : 'P' , 'Gln' : 'Q' , 'Arg' : 'R' ,
+ 'Ser' : 'S' , 'Thr' : 'T' , 'Trp' : 'W' , 'Tyr' : 'Y' , 'Val' : 'V' ,
  'Ter' : '*' ,
 }
+
+chrom_acc_convert=dict(zip(
+    list(range(1,23))+['X','Y','MT'],
+    ['NC_000001', 'NC_000002', 'NC_000003', 'NC_000004', 'NC_000005',
+    'NC_000006', 'NC_000007', 'NC_000008', 'NC_000009', 'NC_000010',
+    'NC_000011', 'NC_000012', 'NC_000013', 'NC_000014', 'NC_000015',
+    'NC_000016', 'NC_000017', 'NC_000018', 'NC_000019', 'NC_000020',
+    'NC_000021', 'NC_000022', 'NC_000023', 'NC_000024', 'NC_012920']))
+
 
 ref=dict(
 exon=None,
@@ -346,13 +339,23 @@ def from_clinvar_xml(identifier) :
     return parse_clinvar_long(vararch.attrib['VariationName'])
 
 def parse_clinvar_long(clinvar_variant_name) : 
+
     transcript=clinvar_variant_name.split('.')[0] # will be versionless
+
+    #FIXME should not use local stuff for this!
+    rna=load_gff('rna')
+    strand=rna[ rna.transcript_id.apply(_versionless).eq(transcript) ].iloc[0].strand
+
     protchange=clinvar_variant_name.split('p.')[-1][:-1]
     start_aa=aa_symbol_convert.get(protchange[:3],'UNK_AA')
     installed_aa=aa_symbol_convert.get(protchange[-3:],'UNK_AA')
     res_no=protchange[3:-3]
 
     nt_original,nt_installed=parse_cds_change(clinvar_variant_name)
+
+    if strand == '-' : 
+        nt_original=qrc(nt_original)
+        nt_installed=qrc(nt_installed)
 
     return (transcript,res_no,installed_aa,nt_original,nt_installed)
 
@@ -372,9 +375,9 @@ def parse_hgvsp_short(hgvsp_short) :
 
 def parse_hgvsp_long(hgvsp_long) :
 
-    m=re.search(r'p\.([\w]+)([0-9]+)([\w]+)',hgvsp_long)
+    m=re.search(r'p\.([A-Za-z]+)([0-9]+)([A-Za-z\*]+)',hgvsp_long)
     protchange=m.groups()
-    start_aa=protchange[0]
+    start_aa=aa_symbol_convert.get(protchange[0],'UNK_AA')
     installed_aa=aa_symbol_convert.get(protchange[-1],'UNK_AA')
     res_no=int(protchange[1])
 
@@ -404,8 +407,9 @@ def get_from_cosmic(cosmic_identifier) :
     xid=_versionless(cosmic_goods['AccessionNumber'])
     res_no,installed_aa=parse_hgvsp_short(cosmic_goods['MutationAA'])
     nt_original,nt_installed=parse_cds_change(cosmic_goods['MutationCDS'])
-    # NOTE -- it seems possible that minus-strand transcripts are being mishandled,
-    # since it looks like the CDS is only with reference to the _gene_ strand
+
+    
+    
 
     esr=Entrez.esearch(
                 db='protein',
@@ -416,9 +420,15 @@ def get_from_cosmic(cosmic_identifier) :
     time.sleep(1e-2)
     esearch_results=Entrez.read(esr)
 
-    protein_id=esearch_results['IdList'][0]
+    #FIXME should not use local stuff for this!
+    protein_id=_versionless(esearch_results['IdList'][0])
+    cds=load_gff('cds')
+    strand=cds[ cds.Name.apply(_versionless).eq(protein_id) ].iloc[0].strand
+    if strand == '-' : 
+        nt_original=qrc(nt_original)
+        nt_installed=qrc(nt_installed)
 
-    return get_single_remote(protein_id,res_no,installed_aa)
+    return get_single_remote(protein_id,res_no,installed_aa,nt_original=nt_original,nt_installed=nt_installed)
 
 def core_remote_retrieval(identifier,res_number,dest_aa) : 
     if smells_like_protein_accession(identifier) : 
@@ -480,11 +490,10 @@ def _unique_variants(variant_iter):
         seen.add(v._udef())
         yield v
         
-def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="",limit=100) : 
+def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     if type(hs) == str : 
-        #realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle')) REVERT
-        realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'),debug=true)
+        realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'))
     else :
         realhs=hs
 
@@ -522,9 +531,6 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                   'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
                   } | v.to_dict()
             ))
-
-        if len(outlist) > 100 : 
-            logging.info('reached variant limit for {}'.format(realhs.name+'_'+str(res_number)+'_'+dest_aa))
 
     return outlist
 
@@ -638,11 +644,55 @@ def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=None) :
 
     return seq_strs
 
+   #def _scan_vcf_info_for_symbol(vcf_info) : 
+   #    infotags={ ss[0] : ss[1] for s in vcf_info.split(';') for ss in s.split('=') }
+   #    geneinfo=infotags.get('GENEINFO','UNK_GENE:-1')
+   #    return geneinfo.split(':')[0]
+
+
+   #def _minivep(chrom,pos,protein)
+
+   #def _vcf_prep(vcf) : 
+
+   #    if type(vcf) == str : 
+   #        reference_genome == ''
+   #        with open(vcf,'r') as f: 
+   #            for line in f.readlines() : 
+   #                if not line.startswith('#') : break
+   #                lsl=line.strip().lower()
+   #                if 'reference' in lsl : 
+   #                    reference_genome=lsl.split('=')[-1]
+   #                    break
+
+   #        if reference_genome not in {'grch38','hg18'} : 
+   #            logger.warning("""Inferred reference genome "{}", which is not the most recent human genome assembly.
+   #                              Verify that DATA is pointing to the correct genome assembly.""")
+   #                    
+   #        df=pd.read_csv(vcf,sep='\t',comment='#',names='CHROM POS ID REF ALT QUAL FILTER INFO'.split(' ')).rename(columns=str.lower)
+   #    elif type(vcf) == pd.DataFrame :
+   #        df=vcf.copy()
+   #    else : 
+   #        raise ValueError('`vcf` must be a pandas DataFrame or a string encoding a file path')
+
+   #    sym2mane=load_converter('sym2mane')
+   #    df['inferred_symbol']=df.INFO.apply(_scan_vcf_info_for_symbol)
+   #    df['identifier']=df.inferred_symbol.map(sym2mane)
+
+   #    num_issues=df[ df.inferred_symbol.eq('UNK_GENE') | df.identifier.isnull() ].shape[0]
+   #    if num_issues > 0 : 
+   #        logger.warning(""""Unable to map gene and/or protein for {} entries.
+   #                           To fix this issue, populate the 'INFO' column with 'GENEINFO' values""".format(num_issues))
+
+   #    df=df[ df.inferred_symbol.ne('UNK_GENE') & ~df.identifier.isnull() ].copy()
+
+
+
+
 
 def _maf_prep(maf,use_xscript_for_reference=False) :
 
-    if ('NCBI_Build' in maf.columns) and not (maf.iloc[0].NCBI_Build.lower() in {'hg38','grch38'}) : 
-        logger.warning("""{} appears to refer to something other than the hg38/GRCh38 genome build.
+    if ('NCBI_Build' in maf.columns) and not (maf.iloc[0].NCBI_Build.lower() in {'hg18','grch38'}) : 
+        logger.warning("""{} appears to refer to something other than the hg18/GRCh38 genome build.
         If this is intended, make sure you are using an appropriate blast database!""".format(maf.iloc[0].NCBI_Build))
 
     if type(maf) == str : 
@@ -661,12 +711,12 @@ def _maf_prep(maf,use_xscript_for_reference=False) :
     else : 
         raise ValueError('Could not determine transcript identification format from identifier {}'.format(peek_xscript))
 
-    if 'RefSeq' in maf.columns :
-        maf['xscript']=np.where(
-                ~maf.xscript.isnull(),
-                maf.xscript,
-                maf.RefSeq.apply(lambda x : _versionless(x.split(';')[0]) if type(x) == str else 'ERR'),
-                )
+   #if 'RefSeq' in maf.columns :
+   #    maf['xscript']=np.where(
+   #            ~maf.xscript.isnull(),
+   #            maf.xscript,
+   #            maf.RefSeq.apply(lambda x : _versionless(x.split(';')[0]) if type(x) == str else 'ERR'),
+   #            )
 
     x2p=load_converter('x2p')
     maf['identifier']=maf.xscript.map(x2p)
@@ -738,7 +788,7 @@ def _contexts_from_dataframe(frame) :
     procs=len(os.sched_getaffinity(0))
     #procs=4
     with mp.Pool(processes=procs) as p : 
-        contexts=[ x for x in tqdm(p.imap_unordered(_starccg,jobs),total=len(jobs)) ]
+        contexts=[ x for x in tqdm(p.imap_unordered(_starccg,jobs),total=len(jobs),bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}') ]
     from functools import reduce
     contexts=reduce(list.__add__,contexts)
 
@@ -786,7 +836,6 @@ def get_maf_local(maf,blastdb_path=None,use_xscript_for_reference=False) :
 
     logger.info('    Generating contexts...')
     contexts=_contexts_from_dataframe(df)
-    logger.info('    Done.')
 
     unique_input_aa_refs=set(df.reference.unique())
     unique_context_aa_refs={ c['AA_reference'] for c in contexts }
@@ -794,6 +843,11 @@ def get_maf_local(maf,blastdb_path=None,use_xscript_for_reference=False) :
         logger.warning("""The following AA mutations were lost during NT context generation,
                           probably due to a lack of available PAM sites : {}""".format(
                         ', '.join(sorted(list(unique_input_aa_refs - unique_context_aa_refs)))))
+
+    logger.info('    Generated contexts for {} variants.'.format(
+                len(unique_context_aa_refs),
+                ))
+
     return contexts
 
 
@@ -805,7 +859,10 @@ def setup_hybridseqs_batch(uacc,blastdb_path=None) :
         procs=_get_core_count(limit=False)
         with mp.Pool(processes=procs) as p : 
             if logger.level >= logging.INFO :
-                blastdbcmd_necessaries=[ n for n in tqdm(p.imap(_acc_to_fetchable,uacc),total=len(uacc),desc='fetching nt sequences for accessions...') ]
+                blastdbcmd_necessaries=[ n for n in tqdm(p.imap(_acc_to_fetchable,uacc),total=len(uacc),
+                                            desc='Fetching nt sequences for accessions...',
+                                            bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
+                                         ]
             else : 
                 blastdbcmd_necessaries=[ n for n in p.imap(_acc_to_fetchable,uacc) ]
             #ordered, matching uacc
@@ -837,6 +894,12 @@ def setup_hybridseqs_batch(uacc,blastdb_path=None) :
 
 
 
+_complements={ 'A' : 'T' ,
+ 'T' : 'A',
+ 'C' : 'G', 
+ 'G' : 'C',
+ 'N' : 'N' }
+
 def qrc(s) : 
     """ quick reverse complement"""
     o=''
@@ -845,11 +908,6 @@ def qrc(s) :
         o+=_complements[s[i]]
     return o
 
-_complements={ 'A' : 'T' ,
- 'T' : 'A',
- 'C' : 'G', 
- 'G' : 'C',
- 'N' : 'N' }
 
 def qt(s,frame=0) : 
     """quick translation"""
@@ -1057,6 +1115,14 @@ class HybridSequence(object) :
 
         # find mask site and nucleotides at that site
         array_indices_at_site=np.argwhere(self.aaindices == mut_pos).ravel()
+
+        if len(array_indices_at_site) == 0 : 
+            logger.warning("""{} does not have array indices including {},
+                             which may indicate malformed input and/or a failed
+                             NCBI<->Ensembl conversion""".format(self.name,mut_pos))
+            return 
+            
+
         if self.debug: print(self.name,':',mut_pos,dest_mut,'spans',array_indices_at_site) ; sys.stdout.flush()
         #mask_site=(self.aaindices == mut_pos)
         ntis_at_site=self.ntindices[array_indices_at_site]
@@ -1078,7 +1144,14 @@ class HybridSequence(object) :
         if self.debug: print(self.name,':',mut_pos,dest_mut,'proper exocodons are',proper_exocodons) ; sys.stdout.flush()
         if self.debug: print(self.name,':',mut_pos,dest_mut,'following nt array indices',array_indices_at_site) ; sys.stdout.flush()
 
-        ntspan=slice(array_indices_at_site.min(),array_indices_at_site.max()+1)
+        try : 
+            ntspan=slice(array_indices_at_site.min(),array_indices_at_site.max()+1)
+        except BaseException as e : 
+            print()
+            print(self.name,':',mut_pos,dest_mut)
+            print()
+            raise e
+
         for i,ec in enumerate(proper_exocodons) : 
             if self.debug: print(self.name,':',mut_pos,dest_mut,'working on exocodon',i,ec,'<--',self.ntseq[ntspan]) ; sys.stdout.flush()
 
@@ -1247,13 +1320,19 @@ class HybridSequence(object) :
         else : 
             raise ValueError("Strand must be '+' or '-', received "+strand)
 
-        sindices=np.indices(mmmask.shape)[0]
-        if not any(mmmask) : 
-            sindexmin=permutables.min()
-            sindexmax=permutables.max()
-        else : 
-            sindexmin=sindices[mmmask].min()
-            sindexmax=sindices[mmmask].max()
+        try : 
+            sindices=np.indices(mmmask.shape)[0]
+            if not any(mmmask) : 
+                sindexmin=permutables.min()
+                sindexmax=permutables.max()
+            else : 
+                    sindexmin=sindices[mmmask].min()
+                    sindexmax=sindices[mmmask].max()
+        except BaseException as e : 
+            print()
+            print(variant)
+            print()
+            raise e
 
         context_min=min([sindexmin,permutables.min()])
         context_max=max([sindexmax,permutables.max()])

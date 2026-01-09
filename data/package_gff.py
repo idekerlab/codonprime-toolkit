@@ -9,6 +9,7 @@ import json
 CHUNKSIZE=2000
 #INFILE=sys.argv[1]
 INFILE='GRCh38_latest_genomic.gff.gz'
+CONVERTER_INFILE='ensembl_ncbi_converter_latest.tsv.gz'
 
 linecount=0
 with gzip.open(INFILE,'rb') as f:
@@ -162,6 +163,7 @@ if __name__ == '__main__':
 
     rsrc=[ s for s in rna.source.unique() if 'RefSeq' in s]
     rna=sanitize(rna.query('(Parent in @valid_genes) and (source in @rsrc)').copy())
+    rna=rna.dropna(subset='transcript_id')
 
     rnaids=rna.ID.unique()
     exon=sanitize(exon.query('Parent in @rnaids').copy())

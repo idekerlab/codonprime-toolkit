@@ -165,12 +165,12 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                     If negative, summary file will not be generated."""
                     )
 
-    sp.add_argument('--pre_triage_level',type=float,action='store',default=7,help=
-                    """To save computation time, candidate pegRNA designs that
+    sp.add_argument('--pre_triage_level',type=float,action='store',default=7.0,
+                    help="""To save computation time, candidate pegRNA designs that
                     are highly unlikely to score well are triaged before evaluation
                     by the transformer model. Higher values will discard more guides.
-                    At the default value, discarded guides have a 2.5% chance of 
-                    showing an actual editing efficiency greater than 5%. Lower
+                    At the default value, discarded guides have a 2.5%% chance of 
+                    showing an actual editing efficiency greater than 5%%. Lower
                     values of this parameter will result in longer computation times.
                     Negative values of the parameter will remove this pre-triage step
                     entirely, but whatever time savings result from removing the step
@@ -397,27 +397,44 @@ def triage_scores_st(rawdf,datapath) :
 def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) : 
     from Levenshtein import distance
     from functools import reduce
+
+
     frame=frame.sort_values('pred_AAedit',ascending=False).reset_index(drop=True)
     picked_ids_by_aar={ aar : set() for aar in pred_df.AA_reference.unique() }
     dones=set()
     picked_ext3s=list()
+
+    completion=n_summarize*len(picked_ids_by_aar)
+
+
     if n_summarize > 0 : 
-        for r in pred_df.itertuples() :
+        #for r in pred_df.itertuples() :
+        wbar=tqdm(total=completion,desc='Creating summary frame...',bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
+        for e,r in enumerate(frame.itertuples()) :
 
             if len(dones) >= len(picked_ids_by_aar) : break
-
             pickedbefore=len(picked_ids_by_aar[r.AA_reference])
-            if (r.AA_reference in dones) or (pickedbefore > n_summarize) : continue
+            if (r.AA_reference in dones) or (pickedbefore > n_summarize) :  continue
             e3u=r.Extension_rc.upper()
+
             if any([ distance(e3u,already)<min_acceptable_ext3_distance for already in picked_ext3s ]) : continue
+
             picked_ids_by_aar.update({ r.AA_reference : picked_ids_by_aar[r.AA_reference] | {r.seq_id,} })
             picked_ext3s.append(r.Extension_rc.upper())
-            if pickedbefore >= n_summarize-1 : dones.add(r.AA_reference)
+            wbar.update()
 
+            if pickedbefore >= n_summarize-1 :
+                 dones.add(r.AA_reference)
+
+        wbar.close()
         all_picked_ids=reduce(set.union,picked_ids_by_aar.values())
         retval=frame.query('seq_id in @all_picked_ids')[_summary_feature_columns].copy()
     else :
         retval=frame[_summary_feature_columns].copy()
+
+
+    retval=retval.sort_values(['AA_reference','pred_AAedit'],ascending=[True,False])
+
     return retval
 
 contexts=list()
@@ -569,7 +586,7 @@ if len(contexts) > 0 :
 
         last_status_report=-1
         if logger.level >= logging.INFO :
-            wbar=tqdm(total=nchunx)
+            wbar=tqdm(total=nchunx,bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}',desc='Scoring...')
 
         proc_dict={ pr.name : pr for pr in [mih]+mphs }
         errorbit=False
@@ -634,8 +651,7 @@ if len(contexts) > 0 :
 
     else : #i.e. "single-core" (but not really) mode
 
-        logger.info('Generating pegRNA candidates from context groups...')
-        wbar=tqdm(total=nchunx)
+        wbar=tqdm(desc='Generating candidates...',total=nchunx,bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
 
         raws=list()
         for x,bsdf in batchsequencedf.groupby('chunk_number') : 
@@ -676,6 +692,9 @@ if len(contexts) > 0 :
             model_root_dir=model_root_dir,
             )
         logger.info('   Done.')
+
+    pred_df['seq_id']=pred_df.AA_reference+'.'+pred_df.groupby('AA_reference').pred_AAedit.rank(
+                            method='first',ascending=False).astype(int).astype(str)
 
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv.gz"), index=False,compression=dict(method='gzip'))
     n_summary=ns.get('n_summary')
