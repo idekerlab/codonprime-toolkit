@@ -186,7 +186,8 @@ MAF
     codonprime-cli maf maf_file_name [options]
 
 
-maf_file_name  MAF file name for batch mutation input. MAF file format is 
+maf_file_name
+    MAF file name for batch mutation input. MAF file format is 
     specified at the following URL: https://docs.gdc.cancer.gov/Data/File_Formats/MAF_Format/.
     If you are generating only amino-acid variants found in tumors and/or patients, this 
     input format is almost certainly the most straightforward to use. NB that not 
