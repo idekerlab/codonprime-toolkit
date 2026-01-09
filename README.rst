@@ -18,12 +18,10 @@ CodonPrime
 
 
 
-Codon Prime
+.. Codon Prime
 
-
-* Free software: Apache Software License 2.0
-* Documentation: https://codonprime.readthedocs.io.
-* Source code: https://github.com/idekerlab/codonprime
+.. * Documentation: https://codonprime.readthedocs.io.
+.. * Source code: https://github.com/idekerlab/codonprime
 
 
 
