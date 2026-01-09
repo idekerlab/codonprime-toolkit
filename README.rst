@@ -212,7 +212,8 @@ Tabular
 
     codonprime-cli tabular table_file_name [options]
 
-table_file_name      File name for tabular mutation input.
+table_file_name
+    File name for tabular mutation input.
     The file must be tab-separated text, with case-insensitive column headers on the first row.
 
 Column headers MUST include:
