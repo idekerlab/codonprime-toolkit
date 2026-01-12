@@ -34,25 +34,25 @@ class TestRemote(unittest.TestCase) :
 
     @time_func
     def test_0_remote_symbol(self) : 
-        ctxt=ppp.get_single_remote('KRAS',12,'V')
+        ctxt=ppp.get_single('KRAS',12,'V',mode='remote')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
     @time_func
     def test_0_remote_geneid(self) : 
-        ctxt=ppp.get_single_remote(3845,12,'V')
+        ctxt=ppp.get_single(3845,12,'V',mode='remote')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
     @time_func
     def test_0_remote_xscript(self) :
-        ctxt=ppp.get_single_remote('NM_004985',12,'V')
+        ctxt=ppp.get_single('NM_004985',12,'V',mode='remote')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
     @time_func
     def test_0_remote_protein(self) :
-        ctxt=ppp.get_single_remote('NP_004976',12,'V')
+        ctxt=ppp.get_single('NP_004976',12,'V',mode='remote')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
@@ -92,33 +92,40 @@ class TestLocal(unittest.TestCase) :
 
     @time_func
     def test_1_local_symbol(self) : 
-        ctxt=ppp.get_single_local('KRAS',12,'V')
+        ctxt=ppp.get_single('KRAS',12,'V',mode='local')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
     @time_func
     def test_1_local_geneid(self) : 
-        ctxt=ppp.get_single_local(3845,12,'V')
+        ctxt=ppp.get_single(3845,12,'V',mode='local')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
     @time_func
     def test_1_local_xscript(self) :
-        ctxt=ppp.get_single_local('NM_004985',12,'V')
+        ctxt=ppp.get_single('NM_004985',12,'V',mode='local')
         self.assertGreater(len(ctxt),0)
         #self.assertEqual(len(ctxt[0]),RETVAL_SIZE)
 
     @time_func
     def test_2_tabular(self) : 
-        ctxts=ppp.get_multiple_local(os.path.join(DATA,'demo.txt'))
+        ctxts=ppp.get_metatabular_local(os.path.join(DATA,'demo.txt'),table_type='house')
         self.assertGreater(len(ctxts),0)
         #self.assertEqual(len(ctxts[0]),RETVAL_SIZE)
 
     @time_func
-    def test_3_sf(self) : 
-        ctxts=ppp.get_multiple_local(os.path.join(DATA,'demo_braf.txt'))
+    def test_3_tabular(self) : 
+        ctxts=ppp.get_metatabular_local(os.path.join(DATA,'demo_braf.txt'),table_type='house')
         import pandas as pd
-        df=pd.DataFrame([ c[-1] for c in ctxts ])
+        df=pd.DataFrame(ctxts)
+        self.assertGreater(df.design_type.eq('Strict').sum(),df.AA_reference.nunique()//2)
+
+    @time_func
+    def test_3_maf(self) : 
+        ctxts=ppp.get_metatabular_local(os.path.join(DATA,'q10.maf'),table_type='maf')
+        import pandas as pd
+        df=pd.DataFrame(ctxts)
         self.assertGreater(df.design_type.eq('Strict').sum(),df.AA_reference.nunique()//2)
 
 if __name__ == '__main__' : 
