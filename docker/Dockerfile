@@ -2,7 +2,7 @@ FROM ubuntu:24.04
 
 # Install prerequisites
 RUN apt-get update && apt-get install -y \
-      wget bzip2 gcc gzip tar ca-certificates && \
+      wget bzip2 gcc g++ gzip tar ca-certificates && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install Miniconda (adjust version as needed)
@@ -11,37 +11,51 @@ RUN wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -
     rm /tmp/miniconda.sh && \
     /opt/miniconda/bin/conda clean -tipy
 
+# Accept conda's TOS
+RUN /opt/miniconda/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main && \
+    /opt/miniconda/bin/conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+
+
+# Create 3.10 environment
+RUN /opt/miniconda/bin/conda create -n base310 python=3.10 -y
+
+# Activate base310 environment
+RUN echo "/opt/miniconda/bin/conda activate base310" >> /home/$MAMBA_USER/.bashrc
+
 # Add conda and ncbi blast to path
-ENV PATH="/opt/miniconda/bin:/opt/ncbi:$PATH"
+ENV PATH="/opt/miniconda/envs/base310/bin:/opt/ncbi:$PATH"
 
 # Install BLAST+ manually into /opt/ncbi
 RUN mkdir -p /opt/ncbi && \
-    wget https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/ncbi-blast-2.17.0+-x64-linux.tar.gz -O /tmp/blast.tar.gz && \
+    wget https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/ncbi-blast-2.17.0+-x64-linux.tar.gz -O /tmp/blast.tar.gz > /dev/null 2>&1 && \
     tar -xzvf /tmp/blast.tar.gz -C /tmp && \
     cp /tmp/ncbi-blast-*/bin/* /opt/ncbi
 
 RUN rm -rf /tmp/ncbi-blast*
 RUN rm -rf /tmp/blast.tar.gz
 
-# Download hg38 reference genome
-RUN mkdir -p /blastdb && \
-    cd /blastdb && \
-    wget https://ftp.ncbi.nlm.nih.gov/refseq/H_sapiens/annotation/GRCh38_latest/refseq_identifiers/GRCh38_latest_genomic.fna.gz && \
-    gunzip -c GRCh38_latest_genomic.fna.gz | makeblastdb -dbtype nucl -input_type fasta -taxid 9606 -parse_seqids -out hg38 -title hg38 && \
-    rm -f GRCh38_latest_genomic.fna.gz
-
 
 RUN mkdir /tmp/codonprime
 COPY ./ /tmp/codonprime/
 
+# Download hg38 reference genome
+RUN mkdir -p /blastdb && \
+    cd /blastdb && \
+    wget https://ftp.ncbi.nlm.nih.gov/refseq/H_sapiens/annotation/GRCh38_latest/refseq_identifiers/GRCh38_latest_genomic.fna.gz > /dev/null 2>&1 && \
+    gunzip -c GRCh38_latest_genomic.fna.gz | makeblastdb -dbtype nucl -input_type fasta -taxid 9606 -parse_seqids -out hg38 -title hg38 && \
+    rm -f GRCh38_latest_genomic.fna.gz
 
-RUN /opt/miniconda/bin/pip install /tmp/codonprime
+# Download gff
+RUN cd /blastdb && \
+    wget https://ftp.ncbi.nlm.nih.gov/refseq/H_sapiens/annotation/GRCh38_latest/refseq_identifiers/GRCh38_latest_genomic.gff.gz  > /dev/null 2>&1
 
-USER root
-RUN rm -rf /tmp/codonprime
+RUN /opt/miniconda/envs/base310/bin/pip install /tmp/codonprime
+
+# Run package_gff.py
+RUN cd /blastdb && \
+    /opt/miniconda/envs/base310/bin/python /tmp/codonprime/data/package_gff.py \
+
 USER $MAMBA_USER
 
-ENTRYPOINT ["/bin/echo"]
-CMD ["Hello World"]
-# ENTRYPOINT ["/opt/miniconda/bin/pip/codonprime-cli.py"]
-# CMD ["--help"]
+ENTRYPOINT ["/opt/miniconda/envs/base310/bin/codonprime-cli.py", "--data", "/blastdb", "--blastdb", "/blastdb/hg38", "--model_root_dir", "/tmp/codonprime/trained_models/exp_2025-11-20_23-00-00/train_val"]
+CMD ["--help"]
