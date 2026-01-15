@@ -57,5 +57,6 @@ RUN cd /blastdb && \
 
 USER $MAMBA_USER
 
-ENTRYPOINT ["/opt/miniconda/envs/base310/bin/codonprime-cli.py", "--data", "/blastdb", "--blastdb", "/blastdb/hg38", "--model_root_dir", "/tmp/codonprime/trained_models/exp_2025-11-20_23-00-00/train_val"]
+ENTRYPOINT ["/opt/miniconda/envs/base310/bin/codonprime-cli.py"]
+# "--data", "/blastdb", "--blastdb", "/blastdb/hg38", "--model_root_dir", "/tmp/codonprime/trained_models/exp_2025-11-20_23-00-00/train_val"
 CMD ["--help"]
