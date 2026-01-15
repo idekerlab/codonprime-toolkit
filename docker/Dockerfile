@@ -45,6 +45,10 @@ RUN mkdir -p /blastdb && \
     gunzip -c GRCh38_latest_genomic.fna.gz | makeblastdb -dbtype nucl -input_type fasta -taxid 9606 -parse_seqids -out hg38 -title hg38 && \
     rm -f GRCh38_latest_genomic.fna.gz
 
+# link over triage_model.pickle
+RUN cd /blastdb && \
+    ln -s /tmp/codonprime/data/triage_model.pickle triage_model.pickle
+
 # Download gff
 RUN cd /blastdb && \
     wget https://ftp.ncbi.nlm.nih.gov/refseq/H_sapiens/annotation/GRCh38_latest/refseq_identifiers/GRCh38_latest_genomic.gff.gz  > /dev/null 2>&1
