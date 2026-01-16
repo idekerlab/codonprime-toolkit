@@ -59,6 +59,8 @@ RUN /opt/miniconda/envs/base310/bin/pip install /tmp/codonprime
 RUN cd /blastdb && \
     /opt/miniconda/envs/base310/bin/python /tmp/codonprime/data/package_gff.py \
 
+RUN /opt/miniconda/envs/base310/bin/python -c "from genet.predict import SpCas9; SpCas9()"
+
 USER $MAMBA_USER
 
 ENTRYPOINT ["/opt/miniconda/envs/base310/bin/codonprime-cli.py"]
