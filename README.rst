@@ -49,7 +49,7 @@ Dependencies
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
 Optional
-^^^^^^^^
+~~~~~~~~
 
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
@@ -57,9 +57,19 @@ System requirements
 -------------------
 * Linux operating system, including Windows Subsystem for Linux.
 * Testing has been conducted on Ubuntu 24.04 LTS and Ubuntu 25.04
+* CodonPrime **requires Python 3.10** to maintain compatibility with dependencies.
+
+    And the Lord spake, saying, "First shalt thou download the repository.
+    Then shalt thou use Python three point ten, no more, no less. Three point ten
+    shall be the version thou shalt use, and the number of the version shall be
+    three point ten. Thre point eleven shalt thou not count, neither count thou three point nine,
+    excepting that thou then proceed to three point ten. Three point twelve is right out."
 
 Installation
 ------------
+
+**If your system version of Python is not 3.10, first create and activate some form of
+virtual environment in which the Python version is 3.10** 
 
 .. code::
 
@@ -83,8 +93,6 @@ These must be in your ``$PATH`` for proper execution.
 
 Then, execute the following : 
 
-.. code::
-
 .. code-block::
 
    cd data
@@ -97,14 +105,10 @@ and build a matching BLAST database. It will also package relevant annotations
 in a lightweight fashion for fast access. The whole process should not take more
 than a few minutes.
 
-Demo
+Usage
 -----
 
 Basic usage is : 
-
-Notes
-^^^^^
-#. Areas of ongoing work :
 
     codonprime-cli [-h] {command} [options]
 
@@ -279,7 +283,7 @@ Common options
                     increased number of predicted efficiencies.
 
 Advanced
-^^^^^^^^
+~~~~~~~~
 
 These arguments change parameters that are likely best left alone by the
 typical user. Exceptions include users working with non-human organisms or
