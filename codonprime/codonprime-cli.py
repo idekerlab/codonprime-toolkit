@@ -1,21 +1,44 @@
 #!/usr/bin/env python
 
-import json
+import os
+
 import argparse
 import sys
-import os
-import time
-import pandas as pd
-from codonprime import pypegpermuter as ppp
+import codonprime
+from codonprime import logger,logging,mp,_get_core_count
+__spec__=None # IPython compatibility
 
 ap=argparse.ArgumentParser(
         prog='codonprime-cli',
-        description='codon-optimized pegRNA design and efficiency prediction for amino-acid substitutions',
-        #formatter_class=argparse.ArgumentDefaultsHelpFormatter
+        description="""codon-optimized pegRNA design and efficiency prediction for amino-acid substitutions
+
+CodonPrime can be run to take inputs of several varieties.\n
+Run codonprime-cli.py [command] --help to see usage for each case.
+
+direct, d             Specify by target gene, transcript or protein,\n
+                      plus protein mutation site and installed amino acid.\n
+
+maf, m                MAF input for batch mode.\n
+
+tabular, t            Tabular input for batch mode. This is useful when\n
+                      non-naturally-occuring AA variants are to be designed.\n
+
+clinvar               Clinvar identifier.\n
+
+cosmic                COSMIC identifier.\n
+
+imports               No input, for debugging utility.\n
+                      """,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         )
 
-mutex_grp=ap.add_mutually_exclusive_group(required=True)
-mutex_grp.add_argument('--identifier','-i',
+sps=ap.add_subparsers(title="subcommands",required=True,dest='cmd',help=None,
+                      metavar=None,
+                      )
+
+
+ap_direct=sps.add_parser('direct',aliases=['d'])
+ap_direct.add_argument('--identifier','-i',
                        action='store',
                        help="""Identifier of target gene or protein.
                             Accepted identifiers are GeneID (integer),
@@ -23,10 +46,57 @@ mutex_grp.add_argument('--identifier','-i',
                             RNA accession (e.g. NM_). Gene-level identifiers
                             will be mapped to MANE transcript/protein isoforms.
                        """,
+                       required=True,
                        )
-mutex_grp.add_argument('--tabular','-t',
+ap_direct.add_argument('--site','-s',
+                action='store',
+                type=int,
+                required=True,
+                help="integer amino-acid residue to be mutated.")
+
+ap_direct.add_argument('--installed','-n',
+                action='store',
+                required=True,
+                help="single-letter amino acid symbol to be installed at the site.")
+
+ap_direct.add_argument('--nt_original',
+                action='store',
+                help="original nucleotide sequence spanning the intended substitution.")
+
+ap_direct.add_argument('--nt_installed',
+                action='store',
+                help="""substituted nucleotide sequence spanning the intended substitution
+                    The above two options must be both be included or omitted. They are used for the detection of
+                    Flex- and Strict-codon pegRNAs. The script WILL NOT validate nt_original if provided in error,
+                    in the future, it will print a warning if the arguments are provided but no 'Strict' designs are detected."""
+                )
+
+ap_maf=sps.add_parser('maf',aliases=['m'])
+ap_maf.add_argument('maf_file_name',
+                    action='store',
+                    help="""MAF file name for batch mutation input. MAF file format is specified 
+                    at the following URL: https://docs.gdc.cancer.gov/Data/File_Formats/MAF_Format/.
+                    If you are generating only amino-acid variants found in tumors and/or patients, this input
+                    format is almost certainly the most straightforward to use. NB that not all
+                    platforms hosting MAF files use all these columns, and some include their own. The
+                    columns required here are 'Hugo_Symbol','Transcript_ID','Reference_Allele','Tumor_Seq_Allele1','Tumor_Seq_Allele2',
+                    and 'HGVSp', which should be present for almost any genuine MAF output. This command supports the use
+                    of Ensembl transcript identifiers.
+                    """,
+                    )
+
+ap_maf.add_argument('--use_xscript_for_reference',
+                    action='store_true',
+                    help="""When creating short names for amino-acid variant references,
+                    use the Transcript_ID (e.g. NM_1234567) rather than the Hugo_Symbol.
+                    Relevant in cases where non-reference transcript isoforms are used."""
+                    )
+
+
+ap_tabular=sps.add_parser('tabular',aliases=['t'])
+ap_tabular.add_argument('table_file_name',
                        action='store',
-                       help="""File name for batch mutation input.
+                       help="""File name for tabular mutation input.
                             The file must be tab-separated text, with case-insensitive column headers on the first row.
                             Column headers MUST include:
                             - site  : integer amino-acid residue to be mutated
@@ -39,123 +109,156 @@ mutex_grp.add_argument('--tabular','-t',
                                 The above two headers must be both be included or omitted. They are used for the detection of
                                 Flex- and Strict-codon pegRNAs. The script WILL NOT validate nt_original if provided in error,
                                 in the future, it will print a warning if the columns are provided but no 'Strict' designs are detected.
-
                             - reference : reference for amino acid mutation in pegRNA data table
-                            """
-                       )
-mutex_grp.add_argument('--clinvar',
+                            """)
+
+ap_clinvar=sps.add_parser('clinvar')
+ap_clinvar.add_argument('clinvar_identifier',
                        action='store',
                        help="""Clinvar identifier, either long identifier (e.g. NM_000410.4(HFE):c.845G>A (p.Cys282Tyr)),
                        Variation ID, (e.g. 9), or accession (e.g. VCV000000009.137)"""
                        )
 
-mutex_grp.add_argument('--cosmic',
+ap_cos=sps.add_parser('cosmic')
+ap_cos.add_argument('cosmic_accession',
                        action='store',
                        help="COSMIC accession (e.g. COSV55497419)")
 
-mutex_grp.add_argument('--imports',
+ap_imports=sps.add_parser('imports')
+ap_imports.add_argument('imports',
                        action='store_true',
                        help="do nothing (for debugging)")
 
-mutex_grp.add_argument('--create_blastdb',
-                       action='store',
-                       help="Downloads and creates blast database, requires internet"
-                            "and makeblastdb to be installed in system")
-
-
-ap.add_argument('--output',
+blastdb_argument_kwargs=dict(
                 action='store',
+                default=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],'../data/blastdb/hg38',)),
+                help="""File path accessed by blastdbcmd, used for batch input.
+                Providing "remote" will use remote fetchers (generally slower).
+                In the current version, --clinvar and --cosmic will ignore this argument;
+                Supplying `remote` when --tabular is used will throw an error.
+                """)
+output_kwargs=dict(action='store',
                 type=str,
                 default='./output',
                 help="Directory containing output.")
-
-ap.add_argument('--site','-s',
-                action='store',
-                type=int,
-                help="integer amino-acid residue to be mutated. Ignored if --tabular is provided.")
-
-ap.add_argument('--installed','-n',
-                action='store',
-                help="single-letter amino acid symbol to be installed at the site. Ignored if --tabular is provided.")
-
-ap.add_argument('--nt_original',
-                action='store',
-                help="original nucleotide sequence spanning the intended substitution.")
-
-ap.add_argument('--nt_installed',
-                action='store',
-                help="""substituted nucleotide sequence spanning the intended substitution
-                    The above two options must be both be included or omitted. They are used for the detection of
-                    Flex- and Strict-codon pegRNAs. The script WILL NOT validate nt_original if provided in error,
-                    in the future, it will print a warning if the arguments are provided but no 'Strict' designs are detected."""
-                )
-
-ap.add_argument('--reference',
-                action='store',
+reference_kwargs=dict(action='store',
                 type=str,
                 required=False,
                 help="AA mutation name, intended to be human-readable. Procedurally generated if not supplied by this argument.")
-
-ap.add_argument('--blastdb',
-                action='store',
-                default=os.path.abspath(os.path.join(os.path.split(ppp.__file__)[0],'../data/blastdb/hg38',)),
-                help="""File path accessed by blastdbcmd, used for batch input.
-                Providing "remote" will use remote fetchers (generally slower)""")
-
-ap.add_argument('--data',
-                action='store',
-                default=os.path.abspath(os.path.join(os.path.split(ppp.__file__)[0],'../data/')),
-                help="""File path for data. It should probably have
-                everything generated by
-
-                # in CodonPrime/data
-                bash setup_data.sh && python package_gff.py
-                """)
-ap.add_argument('--model_root_dir', action='store',
-                help='Directory where trained models in run#/ folders exist',
-                default=os.path.abspath(os.path.join(os.path.split(ppp.__file__)[0],'../trained_models/exp_2025-11-20_23-00-00/train_val',)))
-
-ap.add_argument("--cores",
-                type=int,
-                default=3,
-                help="""Number of cores to use for multiprocessing.
-                Default value uses 3 available cores.
-                Recommend no more than 3 to prevent memory issues."""
-                )
-
-ap.add_argument("--nicking",
-                action='store_true',
-                default=False,
+nicking_kwargs=dict(action='store_true',
                 help="""Additionally, design nicking guides for edit (PE3)
                 with DeepSpCas9 prediction.""")
 
+for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] : 
+    sp.add_argument('--blastdb',**blastdb_argument_kwargs)
+    sp.add_argument('--output',**output_kwargs)
+    sp.add_argument('--reference',**reference_kwargs)
+    sp.add_argument("--nicking",**nicking_kwargs)
+    sp.add_argument("--processes",'--proc',
+                    type=int,
+                    help="""Number of simultaneous processes to run. Default value is machine core count -1."""
+                    )
+    sp.add_argument('--n_summary',type=int,action='store',default=10,
+                    help="""Number of guides to be included in the summary file
+                    for each amino-acid variant. If 0, all guides will be included.
+                    If negative, summary file will not be generated."""
+                    )
 
-def _get_core_count() -> int:
-    """
-    Get number of accessible cores up to 3
+    sp.add_argument('--pre_triage_level',type=float,action='store',default=7.0,
+                    help="""To save computation time, candidate pegRNA designs that
+                    are highly unlikely to score well are triaged before evaluation
+                    by the transformer model. Higher values will discard more guides.
+                    At the default value, discarded guides have a 2.5%% chance of 
+                    showing an actual editing efficiency greater than 5%%. Lower
+                    values of this parameter will result in longer computation times.
+                    Negative values of the parameter will remove this pre-triage step
+                    entirely, but whatever time savings result from removing the step
+                    are almost certainly going to be offset by the increased number of
+                    predicted efficiencies.""") 
 
-    :return: Number of accessible cpu cores up to 3
-    :rtype: int
-    """
-    max_num_cores = 3
-    cpu_count = 0
-    try:
-        # NOTE: only available on some Unix platforms
-        cpu_count = len(os.sched_getaffinity(0))
-    except AttributeError:
-        cpu_count = os.cpu_count()
-        if not isinstance(cpu_count, int):
-            cpu_count = max_num_cores
-    return max(cpu_count, max_num_cores)
 
-def _bsdfiter(df,nicking,) : 
-    for i in range(df.shape[0]) :
-        yield df.iloc[i],nicking
+    adv=sp.add_argument_group(title='ADVANCED',
+                              description="""These arguments change parameters that are
+                              likely best left alone by the typical user. Exceptions include
+                              users working with non-human organisms or who wish to use
+                              alternative models for pegRNA efficiency prediction."""
+                              )
 
-def _pes_closure(argtup) : 
+    adv.add_argument('--data',
+                    action='store',
+                    default=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],'../data/')),
+                    help="""File path for data. It should probably have
+                    everything generated by
+
+                    # in CodonPrime/data
+                    bash setup_data.sh && python package_gff.py
+
+                    """)
+
+    adv.add_argument('--chunksize',
+                    action='store',
+                    default=10,
+                    help="Frame chunking size ( by # of contexts). For debugging/optimization purposes.")
+
+
+    adv.add_argument('--model_root_dir', action='store',
+                    help="""Directory where trained models in run#/ folders exist.""",
+                    default=os.path.abspath(
+                        os.path.join(os.path.split(codonprime.__file__)[0],'../trained_models/exp_2025-11-20_23-00-00/train_val',)
+                        )
+                    )
+    adv.add_argument('--debug',action='store_true',help='Set debug mode for logging.')
+    adv.add_argument('--prevent_secret_parallelism',action='store_true',
+                    help='For degugging purposes, prevent builtin paralellism from underlying modules such as numpy and pytorch.',default=False)
+
+#TODO ???
+#   ap.add_argument('--create_blastdb',
+#                          action='store',
+#                          help="Downloads and creates blast database, requires internet "
+#                               "and makeblastdb to be installed in system")
+
+
+if __name__ == '__main__' :
+    parsed=ap.parse_args()
+    ns=vars(parsed)
+    if ns.get('debug',False) : 
+        logger.setLevel(logging.DEBUG)
+    else : 
+        logger.setLevel(logging.INFO)
+
+
+_triage_feature_columns=[
+    'Correction_Length','RTlength', 'PBSlength', 'extlength', 'RToverhanglength',
+       'nGC_PBS', 'nGC_RTT', 'nGC_ext', 'nGC_RHA', 'fGC_PBS', 'fGC_RTT',
+       'fGC_ext', 'fGC_RHA', 'Tm_PBS', 'Tm_RTT', 'DeepSpCas9_score','pam_disrupted',
+    ]
+
+_summary_feature_columns=[
+        'AA_reference','seq_id','pred_AAedit','sgRNA','PBS','RTT','Scaffold_Optimized',
+        'pegRNA','pam_disrupted'
+        ]
+
+
+
+# if there is an argument parsing issue, it's better to 
+# do the imports after the arguments have been parsed
+import json
+import os
+import time
+import pandas as pd
+import numpy as np
+from codonprime import tqdm
+from codonprime import pegrna_design
+
+
+def bsdfiter(df,nicking) : 
+    #for i in range(df.shape[0]) :
+    for t in df.itertuples() :
+        yield t._asdict(),nicking
+
+def pes_closure(argtup) : 
     dfrow,nicking=argtup
-    from codonprime import pegrna_design
-    return pegrna_design.pegRNA_searching(
+    name,pegdf,nicking=pegrna_design.pegRNA_searching(
             dfrow,
             editor='PE2-NGG',
             PBSlength_variants=pegrna_design.PBSlengthrange,
@@ -164,98 +267,189 @@ def _pes_closure(argtup) :
             include_nicking=nicking
             )
 
+    pegdf['peg_search_name']=name
+    pegdf['AA_reference']=dfrow['AA_reference']
+    pegdf['nt_start']=dfrow['nt_start']
+    pegdf['design_type']=dfrow['design_type']
+    if nicking.shape[0] > 0 : 
+        nicking['peg_search_name']=name
 
-def _working_design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
-                     model_root_dir=None) : 
-    if num_proc_arg is None:
-        num_proc_arg = _get_core_count()
-
-    from codonprime import pegrna_design
-    import multiprocessing as mp
-
-    with mp.Pool(processes=num_proc_arg) as p : 
-        # name, raw_df, nick_df
-        peg_search_out=p.map(_pes_closure,_bsdfiter(batchsequencedf,nicking))
-
-    raws=list()
-    nicks=list()
-    names=list()
-
-    for _name,_raw_df,_nick_df in peg_search_out : 
-        raws.append(_raw_df.assign(peg_search_name=_name))
-        nicks.append(_nick_df)
-
-    raw_df=pd.concat(raws,axis=0).reset_index(drop=True)
-    feat_df=pegrna_design.compute_pegRNA_features(raw_df)
-
-    pred_df=pegrna_design.model_predicting(
-            peg_df=feat_df,
-            run_ids=run_ids,
-            model_root_dir=model_root_dir,
-            )
-
-    #pred_df.to_csv(os.path.join(out_dir, f"{name}_pegRNA_full_predictions.csv"), index=False)
-    #pred_df.to_csv(os.path.join(out_dir, f"pegRNA_full_predictions.csv"), index=False)
-    #return pred_df
+    #pegdf=pegrna_design.compute_pegRNA_features(pegdf)
+    return pegdf,nicking
 
 
-def design_and_score(batchsequencedf,out_dir='.',
-                     num_proc_arg=None,nicking=False,ngsprimer=False,run_ids=[0],
-                     model_root_dir=None):
+def model_input_handler(batchsequencedf,fQ,chunksize,nicking,loglevel) :
 
-    if num_proc_arg is None:
-        num_proc_arg = _get_core_count()
+    locallogger=logging.getLogger(__name__)
+    locallogger.setLevel(loglevel)
 
-    from codonprime import pegrna_design
-    """Perform pegRNA predictions in batch-mode."""
-    log_entries = []
-    if 'editseq' in batchsequencedf:
-        if 'sequence_name' in batchsequencedf:
-            if len(batchsequencedf.sequence_name.unique()) == len(batchsequencedf.sequence_name):
-                print(f'... Designing pegRNAs for {len(batchsequencedf)} sequences ...')
-                try:
-                    # make sequence_name column to string even if there are only numbers
-                    batchsequencedf['sequence_name'] = batchsequencedf['sequence_name'].astype(str)
-                    pegrna_design.run_processing_parallel(batchsequencedf, out_dir, num_proc_arg, nicking, ngsprimer, run_ids, log_entries, model_root_dir)
-                except Exception as e:
-                    print(f"Exception: {e}")
-                    print('***\n Error :( Check your input format is compatible with CodonPrime! ')
-                    for _, row in batchsequencedf.iterrows():
-                        log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': str(e)})
-            else:
-                print('Please check your input-file! (Column "sequence_name" is not unique.)')
-                # Log error for unique names
-                for _, row in batchsequencedf.iterrows():
-                    log_entries.append({'sequence_name': row['sequence_name'], 'editseq': row['editseq'], 'log': 'At least one sequence_name in input batch file is not unique. Prediction aborted.'})
-        else:
-            print('Please check your input-file! (Missing "sequence_name" column.)')
-            # Log error for missing sequence_name column
-            for _, row in batchsequencedf.iterrows():
-                log_entries.append({'sequence_name': 'Missing "sequence_name" column.', 'editseq': row['editseq'], 'log': 'Missing "sequence_name" column.'})
+    for x,bsdf in batchsequencedf.groupby('chunk_number') : 
+        raws=list()
+        cols=None
 
-    else:
-        print('Please check your input-file! (Missing "editseq" column.)')
-        # Log error for missing editseq column
-        for _, row in batchsequencedf.iterrows():
-            log_entries.append({'sequence_name': row['sequence_name'], 'editseq': 'Missing "editseq" column', 'log': 'Missing "editseq" column.'})
+        if nicking : nick_counter=0
 
-    # Save log entries to CSV
+        locallogger.debug('working on packet {} : {}'.format(x,' '.join(bsdf['AA_reference'].unique())))
 
-    log_df = pd.DataFrame(log_entries)
-    # Get current date and time
-    current_time = time.strftime("%Y%m%d_%H%M")
-    # Create the log filename with date and time
-    log_dir=os.path.abspath(os.path.join(os.path.split(__file__)[0],'..','log'))
-    log_filename = f"{current_time}_batch_logfile.csv"
-    os.makedirs(log_dir, exist_ok=True)
-    log_df.to_csv(os.path.join(log_dir, log_filename), index=False)
+        for pes_args in bsdfiter(bsdf,nicking) : 
 
-def main(ap,args=None) :
+            subraw,subnick=pes_closure(pes_args)
+            if subraw.shape[0] > 0 : 
+                if cols is None : cols=subraw.columns
+                raws.append(subraw)
+            if nicking :
+                subnick.to_csv('/tmp/nicking_part_{:0>5d}.csv'.format(nick_counter))
+                nick_counter +=1 
 
-    parsed=ap.parse_args(args)
-    ns=vars(parsed)
+        if len(raws) > 0 :
+            dfraw=pd.concat(raws,axis=0)
+        else : 
+            dfraw=pd.DataFrame(columns=cols)
 
+
+        locallogger.debug('    {} pegRNAs'.format(dfraw.shape[0]))
+        #feat=pegrna_design.compute_pegRNA_features(
+                    #dfraw.reset_index(drop=True),
+                    #)
+
+
+        feat=dfraw.reset_index(drop=True)
+
+        fQ.put(feat)
+        locallogger.debug('dispatched packet {}'.format(x))
+
+
+    locallogger.debug('finished inputs')
+
+from codonprime.predict_outcome import CodonPrimeModel
+from codonprime.utilities import get_device
+
+def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapath="") : 
+
+    import uuid
+    locallogger=logging.getLogger(__name__)
+    locallogger.setLevel(loglevel)
+
+    if triage is not None : 
+        locallogger.debug('Loading model for guide-level triage')
+        with open(os.path.join(datapath,'triage_model.pickle'),'rb') as f : 
+            import pickle
+            from sklearn.svm import SVR
+            from sklearn.preprocessing import MaxAbsScaler
+            scaler,est=pickle.load(f)
+
+    #NOTE this is going to just use the first run_id
+
+    codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
+    codonprime_model.build_retrieve_models(os.path.join(model_root_dir,'run_{}'.format(run_ids[0])))
+    locallogger.debug('built model instance')
+    while True : 
+        peg_df=inQ.get()
+        locallogger.debug('retrieved input')
+        if peg_df is None :
+            locallogger.debug('poisoned')
+            return
+        if peg_df.empty:
+            outQ.put(peg_df)
+            continue
+        peg_df=pegrna_design.compute_pegRNA_features(peg_df)
+        peg_df['pam_disrupted']=peg_df.RTT_rc.apply(pam_disrupted)
+
+        if triage is not None : 
+            pred_scores=est.predict(scaler.fit_transform(peg_df[_triage_feature_columns]))
+            peg_df['tmp_pred_scores']=pred_scores
+            peg_df['tmp_seqrank']=peg_df.groupby('AA_reference').tmp_pred_scores.rank(ascending=False,method='min')
+            rankthresh=abs(triage)*10
+            peg_df=peg_df.query('(tmp_seqrank < @rankthresh) or (tmp_pred_scores >= @triage)').drop(
+                columns=['tmp_pred_scores','tmp_seqrank'])
+
+            locallogger.debug('Triage  : removed {} pegRNAs, leaving {}'.format(len(pred_scores)-peg_df.shape[0],peg_df.shape[0]))
+
+        dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
+        pred_df = codonprime_model._run_prediction(dloader,y_ref=['AAedit'])
+        locallogger.debug('calculated predictions')
+
+        avg_preds = pred_df.groupby("seq_id", as_index=False).mean(numeric_only=True)
+        pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left",suffixes=['','_avg'])
+        pred_out = pd.merge(pred_out,peg_df.set_index(pred_out.index),left_index=True,right_index=True)
+        #pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
+        #locallogger.debug('wrote predictions')
+
+        outQ.put(pred_out)
+        locallogger.debug('dumped')
+
+def pam_disrupted(rtt_rc) : 
+    return rtt_rc.upper()[4:6] != 'GG'
+
+def triage_scores_st(rawdf,datapath) : 
+    import pickle
+    from sklearn.svm import SVR
+    from sklearn.preprocessing import MaxAbsScaler
+    with open(os.path.join(datapath,'triage_model.pickle'),'rb') as f : 
+        scaler,est=pickle.load(f)
+
+    ft=scaler.fit_transform(rawdf[_triage_feature_columns])
+    predvals=est.predict(ft)
+
+    return predvals
+
+def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) : 
+    from Levenshtein import distance
+    from functools import reduce
+
+
+    frame=frame.sort_values('pred_AAedit',ascending=False).reset_index(drop=True)
+    picked_ids_by_aar={ aar : set() for aar in pred_df.AA_reference.unique() }
+    dones=set()
+    picked_ext3s=list()
+
+    completion=n_summarize*len(picked_ids_by_aar)
+
+
+    if n_summarize > 0 : 
+        #for r in pred_df.itertuples() :
+        wbar=tqdm(total=completion,desc='Creating summary frame...',bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
+        for e,r in enumerate(frame.itertuples()) :
+
+            if len(dones) >= len(picked_ids_by_aar) : break
+            pickedbefore=len(picked_ids_by_aar[r.AA_reference])
+            if (r.AA_reference in dones) or (pickedbefore > n_summarize) :  continue
+            e3u=r.Extension_rc.upper()
+
+            if any([ distance(e3u,already)<min_acceptable_ext3_distance for already in picked_ext3s ]) : continue
+
+            picked_ids_by_aar.update({ r.AA_reference : picked_ids_by_aar[r.AA_reference] | {r.seq_id,} })
+            picked_ext3s.append(r.Extension_rc.upper())
+            wbar.update()
+
+            if pickedbefore >= n_summarize-1 :
+                 dones.add(r.AA_reference)
+
+        wbar.close()
+        all_picked_ids=reduce(set.union,picked_ids_by_aar.values())
+        retval=frame.query('seq_id in @all_picked_ids')[_summary_feature_columns].copy()
+    else :
+        retval=frame[_summary_feature_columns].copy()
+
+
+    retval=retval.sort_values(['AA_reference','pred_AAedit'],ascending=[True,False])
+
+    return retval
+
+contexts=list()
+if __name__ == '__main__' : 
+
+    num_proc_arg=ns.get('processes',_get_core_count())
+    if num_proc_arg is None : num_proc_arg=_get_core_count()
+    if num_proc_arg > 1 or ns.get('prevent_secret_parallelism') : 
+        os.environ['MKL_NUM_THREADS']='1'
+        os.environ['OMP_NUM_THREADS']='1'
+        os.environ['OPENBLAS_NUM_THREADS']='1'
+        os.environ['BLIS_NUM_THREADS']='1'
+        # this has to be here to prevent initialization of numpy, scipy, torch
+        # with environment arguments set to defaults
+
+    from codonprime import pypegpermuter as ppp
     ppp.DATA_PATH=ns['data']
     ppp.BLASTDB_PATH=ns['blastdb']
 
@@ -268,61 +462,258 @@ def main(ap,args=None) :
         ns.get('clinvar') is not None, ]) : 
         raise FileNotFoundError("{} is not a valid BLAST database prefix.".format(ns['blastdb']))
 
-    if not ns.get('imports') :
-        if ns.get('identifier') :
+    match ns.get('cmd') : 
+        case 'direct' | 'd' :
             site=ns.get('site')
             installed=ns.get('installed')
             identifier=ns.get('identifier')
+            reference=ns.get('reference')
+            if reference is None :
+                reference='_'.join([identifier,str(site),str(installed)])
             if not ppp.validate_site(site) :
                 raise ValueError('Site must be interpretable as a positive integer (given : {})'.format(site))
             if not ppp.validate_dest(installed) :
                 raise ValueError('Destination AA must be a single-letter amino acid code or asterisk (given : {})'.format(installed))
 
+            single_args=dict(identifier=identifier,
+                             res_number=site,
+                             dest_aa=installed,
+                             nt_original=ns.get('nt_original',''),
+                             nt_installed=ns.get('nt_installed',''),
+                             reference=reference,
+                             nts_are_strand_aware=True,
+                            )
+
             if ns.get('blastdb') == 'remote' :
-                contexts=ppp.get_single_remote(
-                        identifier,
-                        site,
-                        installed,
-                        reference=ns.get('reference','_'.join([identifier,str(site),str(installed)])),
-                        )
+                logger.info('Fetching from NCBI Entrez...')
+                contexts=ppp.get_single(mode='remote',**single_args)
+                logger.info('    Done.')
 
             else :
-                contexts=ppp.get_single_local(identifier,
-                                              site,
-                                              installed,
-                                              reference=ns.get('reference','_'.join([identifier,str(site),str(installed)])),
-                                              )
+                logger.info('Fetching from local blast database...')
+                contexts=ppp.get_single(mode='local',**single_args)
+                logger.info('    Done.')
 
-        elif ns.get('cosmic') :
-            cosmic=ns.get('cosmic')
+        case 'cosmic' :
+            logger.info('Fetching from COSMIC...')
+            cosmic=ns.get('cosmic_accession')
             contexts=ppp.get_from_cosmic(cosmic)
+            logger.info('    Done.')
 
-        elif ns.get('clinvar') :
-            clinvar=ns.get('clinvar')
+        case 'clinvar' :
+            logger.info('Fetching from ClinVar...')
+            clinvar=ns.get('clinvar_identifier')
             contexts=ppp.get_from_clinvar(clinvar)
+            logger.info('    Done.')
 
-        elif ns.get('tabular') :
-            tabular_fp=ns.get('tabular')
-            contexts=ppp.get_multiple_local(tabular_fp,blastdb_path=ns['blastdb'])
-        else :
-            raise ValueError('How did this even happen?')
+        case 'maf' | 'm' :
+            logger.info('Identifiying nucleotide contexts (this may take some time)...')
+            maf_fp=ns.get('maf_file_name')
+            maf_use_xscript_for_reference=ns.get('use_xscript_for_reference',False)
+            intable=pd.read_csv(maf_fp,sep='\t',comment='#')
+            contexts=ppp.get_metatabular_local(intable,table_type='maf',blastdb_path=ns['blastdb'],use_xscript_for_reference=maf_use_xscript_for_reference)
+            logger.info('    Done.')
 
-        cframe=pd.DataFrame(data=[ c[1] for c in contexts ]).rename(columns={ 'NT_reference' : 'sequence_name' })
-        cframe['editseq']=[ c[0] for c in contexts ]
+        case 'tabular' | 't' :
+            logger.info('Identifiying nucleotide contexts (this may take some time)...')
+            tabular_fp=ns.get('table_file_name')
+            intable=pd.read_csv(tabular_fp,sep='\t').rename(columns=str.lower)
+            contexts=ppp.get_metatabular_local(intable,table_type='house',blastdb_path=ns['blastdb'])
+            logger.info('    Done.')
+        case 'imports'  :
+            pass
+        case _ :
+            raise ValueError('ns["cmd"] = {}'.format(ns.get('cmd')))
 
-        out_dir=ns.get('output','.')
-        os.makedirs(out_dir,exist_ok=True)
 
-        design_and_score(cframe,
-        #_working_design_and_score(cframe,
-                         num_proc_arg=ns.get('cores',3),
-                         out_dir=out_dir,
-                         nicking=ns.get('nicking'),
-                         ngsprimer=False,
-                         run_ids=[0,],
-                         model_root_dir=ns.get('model_root_dir')
+    logger.debug(json.dumps(ns,indent=4))
+    out_dir=ns.get('output','.')
+    os.makedirs(out_dir,exist_ok=True)
+
+    nicking=ns.get('nicking',False)
+    ngsprimer=False
+    run_ids=[0,]
+    model_root_dir=ns.get('model_root_dir')
+
+    logger.debug('{:0>2d} processes'.format(num_proc_arg))
+    if num_proc_arg > 1 : 
+        import multiprocessing as mp
+        mp.set_start_method('spawn',force=True)
+
+    triage_level=-1*ns.get('pre_triage_level',7)
+
+if len(contexts) > 0 : 
+
+    batchsequencedf=pd.DataFrame(data=contexts)
+    ncontexts=batchsequencedf.shape[0]
+
+    from codonprime import pegrna_design
+    chunksize=int(ns.get('chunksize',10))
+    batchsequencedf['chunk_number']=np.arange(batchsequencedf.shape[0])//chunksize
+    nchunx=batchsequencedf.chunk_number.nunique()
+
+    # i.e. multi-core mode
+    if num_proc_arg > 1 : 
+
+        mgr=mp.Manager()
+
+        fQ=mgr.Queue(4)
+        oQ=mgr.Queue()
+        logger.debug('started queues')
+
+        logger.debug('Inferred {:0>4d} chunks from {:0>7d} contexts and chunksize of {:0>4d}'.format(nchunx,ncontexts,chunksize))
+        #RESUME -- you need to use this number to check whether you should be
+        #joining the process queues or not.
+
+        mih=mp.Process(target=model_input_handler,args=(batchsequencedf,fQ,chunksize,nicking,logger.level),name='input_handler')
+        mih.start()
+        logger.debug('Started input handler')
+
+        mphs=[ 
+              mp.Process(target=model_pred_handler,
+                         args=(fQ,oQ,run_ids,model_root_dir,logger.level),
+                         kwargs=dict(datapath=ppp.DATA_PATH,triage=triage_level),
+                         name='pred_handler_'+str(x),
                          )
+              for x in range(num_proc_arg) ]
 
+        for mph in mphs : 
+            mph.start()
+        logger.debug('Started {} handler processes'.format(len(mphs)))
 
-if __name__ == '__main__' :
-    main(ap)
+        poisoned=False
+        predframes=list()
+        chunk_counter=0
+
+        last_status_report=-1
+        if logger.level >= logging.INFO :
+            wbar=tqdm(total=nchunx,bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}',desc='Scoring...')
+
+        proc_dict={ pr.name : pr for pr in [mih]+mphs }
+        errorbit=False
+        while True : 
+
+            if last_status_report < (time.time()-15) : 
+                logger.debug('fQ size {:0>2d} | oQ size {:0>2d} | psn : {} | mih_alive  : {} | chunx ret : {} of {}'.format(
+                    fQ.qsize() , oQ.qsize() , poisoned , mih.is_alive() , chunk_counter, nchunx ))
+                last_status_report=time.time()
+
+            for pk,pr in proc_dict.items() : 
+                if pr.exitcode is not None and pr.exitcode > 0 : 
+                    logger.critical('Error in {}'.format(pk))
+                    errorbit=True
+                    break
+
+            if errorbit : 
+                for pk,pr in proc_dict.items() : 
+                    if pr.exitcode is None : 
+                        pr.interrupt()
+                for pr in proc_dict.values() : 
+                    pr.close()
+
+                fQ.cancel_join_thread()
+                oQ.cancel_join_thread()
+                #fQ.close()
+                #oQ.close()
+           
+            if not poisoned and not mih.is_alive() : 
+                logger.debug('Wrapping up input queue'.format(chunk_counter,nchunx))
+                for x in range(len(mphs)) : 
+                    fQ.put(None)
+                #fQ.close()
+                poisoned=True
+                mih.join()
+
+            if chunk_counter < nchunx: 
+                logger.debug('With {: >4d} chunks of {: >4d} retrieved, awaiting next'.format(chunk_counter,nchunx))
+                pred_frame=oQ.get()
+                predframes.append(pred_frame)
+                chunk_counter+=1
+                if logger.level >= logging.INFO :
+                    wbar.update()
+                logger.debug('Retrieved prediction chunk {: >4d} of {: >4d}'.format(chunk_counter,nchunx))
+
+            if chunk_counter >= nchunx and poisoned : break
+
+        if not errorbit : 
+            if logger.level >= logging.INFO :
+                wbar.close()
+            mih.close()
+
+            logger.debug('closing output queue')
+            #oQ.close()
+
+            for mph in mphs : 
+                mph.join()
+            logger.debug('Wrapped up prediction handlers'.format(chunk_counter,nchunx))
+
+            pred_df=pd.concat(predframes,axis=0).reset_index(drop=True)
+            logger.debug('concatenated predictions')
+
+    else : #i.e. "single-core" (but not really) mode
+
+        wbar=tqdm(desc='Generating candidates...',total=nchunx,bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
+
+        raws=list()
+        for x,bsdf in batchsequencedf.groupby('chunk_number') : 
+            if nicking : nick_counter=0
+
+            for subraw,subnick in map(pes_closure,bsdfiter(bsdf,nicking)) : 
+                raws.append(subraw)
+                if nicking :
+                    subnick.to_csv('/tmp/nicking_part_{:0>5d}.csv')
+                    nick_counter +=1 
+
+            wbar.update()
+        wbar.close()
+        logger.info('    Done.')
+
+        logger.info('Feature computation [this may take some time]...')
+        bigfeat=pegrna_design.compute_pegRNA_features(
+                        pd.concat(raws,axis=0).reset_index(drop=True),
+                        )
+
+        bigfeat['pam_disrupted']=bigfeat.RTT_rc.apply(pam_disrupted)
+
+        if triage_level <= 0 : 
+            pred_scores=triage_scores_st(bigfeat,ppp.DATA_PATH)
+            bigfeat['tmp_pred_scores']=pred_scores
+            bigfeat['tmp_seqrank']=bigfeat.groupby('AA_reference').tmp_pred_scores.rank(ascending=False,method='min')
+            rankthresh=abs(triage_level)*10
+
+            bigfeat=bigfeat.query('(tmp_seqrank < @rankthresh) or (tmp_pred_scores >= @triage_level)').drop(
+                columns=['tmp_pred_scores','tmp_seqrank'])
+            logger.debug('Triage  : removed {} pegRNAs, leaving {}'.format(len(pred_scores)-bigfeat.shape[0],bigfeat.shape[0]))
+            logger.info('    Done.')
+
+        logger.info('Efficiency prediction [this may take some time]...')
+        pred_df=pegrna_design.model_predicting(
+            peg_df=bigfeat,
+            run_ids=run_ids,
+            model_root_dir=model_root_dir,
+            )
+        logger.info('   Done.')
+
+    pred_df['seq_id']=pred_df.AA_reference+'.'+pred_df.groupby('AA_reference').pred_AAedit.rank(
+                            method='first',ascending=False).astype(int).astype(str)
+
+    pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv.gz"), index=False,compression=dict(method='gzip'))
+    n_summary=ns.get('n_summary')
+    if n_summary >= 0 : 
+        summary_df=summarize(pred_df,n_summary,min_acceptable_ext3_distance=2)
+        summary_df.to_csv(os.path.join(out_dir, "pegRNA_summary.csv"), index=False)
+
+    logger.info('wrote predictions')
+
+    if nicking : 
+        nicking_paths=filter(lambda fp: fp.endswith('.csv') and fp.startswith('nick'),
+                             os.listdir('/tmp/'))
+
+        from functools import partial
+        nick=pd.concat(
+                map(partial(pd.read_csv,index_col=0),
+                    nicking_paths),
+                    axis=0)
+        nick=nick.reset_index(drop=True)
+        nick.to_csv(os.path.join(out_dir,"nicking_full.csv"),index=False)
+        logger.info('repackaged nicking guides')

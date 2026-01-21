@@ -10,18 +10,21 @@ import Bio.Align
 from lxml import etree
 from io import StringIO
 from subprocess import call,run
-import multiprocessing as mp
+import codonprime
+from codonprime import mp,_get_core_count,logging,logger,tqdm
 import numpy as np
 from itertools import product
 import hashlib
 import swalign
 import gzip
 import pickle
+import time
+import http 
 import re
 COSMIC_SEARCH_URL='https://clinicaltables.nlm.nih.gov/api/cosmic/v4/search'
 COSMIC_DF='AccessionNumber,GenomicMutationID,MutationID,MutationCDS,MutationAA'
-BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data/blastdb/hg38"))
-DATA_PATH=os.path.abspath(os.path.join(os.path.split(__file__)[-1],"../data"))
+BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],"../data/blastdb/hg38"))
+DATA_PATH=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],"../data"))
 SUB_WIN_LIMIT=30
 
 ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
@@ -37,7 +40,7 @@ ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
                                  #target_right_gap_score=-10,
                                  #query_left_gap_score=-0,
                                  #query_right_gap_score=-0)
-Entrez.email='zimbardo@stanford.edu'
+Entrez.email='armitage@miskatonic.edu'
 codon_chart={
   "A": ("GCT", "GCC", "GCA", "GCG"),
   "C": ("TGT", "TGC"),
@@ -64,28 +67,21 @@ codon_chart={
 decodon_chart={ vv : k for k,v in codon_chart.items() for vv in v }
 
 aa_symbol_convert={
- 'Ala' : 'A' ,
- 'Cys' : 'C' ,
- 'Asp' : 'D' ,
- 'Glu' : 'E' ,
- 'Phe' : 'F' ,
- 'Gly' : 'G' ,
- 'His' : 'H' ,
- 'Ile' : 'I' ,
- 'Lys' : 'K' ,
- 'Leu' : 'L' ,
- 'Met' : 'M' ,
- 'Asn' : 'N' ,
- 'Pro' : 'P' ,
- 'Gln' : 'Q' ,
- 'Arg' : 'R' ,
- 'Ser' : 'S' ,
- 'Thr' : 'T' ,
- 'Trp' : 'W' ,
- 'Tyr' : 'Y' ,
- 'Val' : 'V' ,
+ 'Ala' : 'A' , 'Cys' : 'C' , 'Asp' : 'D' , 'Glu' : 'E' , 'Phe' : 'F' ,
+ 'Gly' : 'G' , 'His' : 'H' , 'Ile' : 'I' , 'Lys' : 'K' , 'Leu' : 'L' ,
+ 'Met' : 'M' , 'Asn' : 'N' , 'Pro' : 'P' , 'Gln' : 'Q' , 'Arg' : 'R' ,
+ 'Ser' : 'S' , 'Thr' : 'T' , 'Trp' : 'W' , 'Tyr' : 'Y' , 'Val' : 'V' ,
  'Ter' : '*' ,
 }
+
+chrom_acc_convert=dict(zip(
+    list(range(1,23))+['X','Y','MT'],
+    ['NC_000001', 'NC_000002', 'NC_000003', 'NC_000004', 'NC_000005',
+    'NC_000006', 'NC_000007', 'NC_000008', 'NC_000009', 'NC_000010',
+    'NC_000011', 'NC_000012', 'NC_000013', 'NC_000014', 'NC_000015',
+    'NC_000016', 'NC_000017', 'NC_000018', 'NC_000019', 'NC_000020',
+    'NC_000021', 'NC_000022', 'NC_000023', 'NC_000024', 'NC_012920']))
+
 
 ref=dict(
 exon=None,
@@ -94,9 +90,7 @@ cds=None,
 gene=None,
 )
 
-
 converters=dict()
-
 
 def load_gff(k,force=False) : 
     if (ref.get(k) is None) or force :
@@ -144,13 +138,18 @@ def smells_like_clinvar_accession(identifier) :
     if str(identifier).startswith('VCV') : return True
     return False
 
-def eid_from_symbol(symbol) : 
-    searchresult=Entrez.read(
-        Entrez.esearch(
-            db='gene',
-            retmax=1,
-            term=symbol+'[symbol] 9606[TaxID]',
-            ))
+def smells_like_ensembl_transcript(identifier) :
+    if str(identifier).startswith('ENST') : return True
+    return False
+
+def remote_eid_from_symbol(symbol) : 
+    esr=Entrez.esearch(
+                db='gene',
+                retmax=1,
+                term=symbol+'[symbol] 9606[TaxID]',
+                )
+    time.sleep(1e-2)
+    searchresult=Entrez.read(esr)
     eid=searchresult['IdList'][0]
     try :
         int(eid)
@@ -158,19 +157,24 @@ def eid_from_symbol(symbol) :
         raise ValueError('Symbol {} could not be converted into Entrez Gene ID'.format(symbol))
     return eid
 
-def xscript_to_protein_remote(xscript_acc) : 
-        linkresult=Entrez.read(
-                Entrez.elink(
-                    db='protein',
-                        dbfrom='nuccore',
-                        id=xscript_acc,
-                        retmode='xml',
-                        idtype='acc',
-                        linkname='nuccore_protein'
-                )
-                )
-        prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
-        return prot_acc
+def remote_xscript_to_protein(xscript_acc) : 
+    try: 
+        esr=Entrez.elink(
+            db='protein',
+                dbfrom='nuccore',
+                id=xscript_acc,
+                retmode='xml',
+                idtype='acc',
+                linkname='nuccore_protein'
+        )
+    except (RuntimeError,Entrez.URLError) as e : 
+        raise e("Connection issue with NCBI for {}".format(xscript_acc))
+
+    time.sleep(1e-2)
+    linkresult=Entrez.read(esr)
+
+    prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+    return prot_acc
 
 def _dtint(arg) : 
     try :
@@ -189,15 +193,13 @@ def validate_site(site) :
 def validate_dest(dest) : 
     return dest in codon_chart.keys()
 
-
-def gene_to_mane_remote(gene_identifier) : 
+def remote_gene_to_mane(gene_identifier) : 
         if _dtint(gene_identifier) : 
             geneid=gene_identifier
         else: 
-            geneid=eid_from_symbol(gene_identifier)
+            geneid=remote_eid_from_symbol(gene_identifier)
 
-        linkresult=Entrez.read(
-                Entrez.elink(
+        esr=Entrez.elink(
                         db='protein',
                         dbfrom='gene',
                         id=str(geneid),
@@ -206,7 +208,10 @@ def gene_to_mane_remote(gene_identifier) :
                         term=' "MANE Select"[keyword]',
                         linkname='gene_protein_refseq'
                     )
-                )
+
+        time.sleep(1e-2)
+        linkresult=Entrez.read(esr)
+
         prot_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
         return prot_acc
 
@@ -235,28 +240,38 @@ def extract_symbol(featdict) :
     return 'no_symbol'
 
 
-def protein_to_refseqgene_remote(protein_acc) :
-        linkresult=Entrez.read(
-                        Entrez.elink(
-                                  db='nuccore',
-                                  dbfrom='protein',
-                                  id=protein_acc,
-                                  retmode='xml',
-                                  idtype='acc',
-                                  term=' RefSeqGene[keyword]'))
-        refseqgene_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
-        return refseqgene_acc.split('.')
+def remote_protein_to_refseqgene(protein_acc) :
+    try: 
+        esr=Entrez.elink(
+                  db='nuccore',
+                  dbfrom='protein',
+                  id=protein_acc,
+                  retmode='xml',
+                  idtype='acc',
+                  term='RefSeqGene[keyword]')
+    except (RuntimeError,Entrez.URLError) as e : 
+        raise e("Connection issue with NCBI for {}".format(protein_acc))
+        
+    time.sleep(1e-2)
+    linkresult=Entrez.read(esr)
+
+    refseqgene_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
+    return refseqgene_acc.split('.')
 
 
 def get_refseqgene_record(rsg_acc) : 
-    return Entrez.read(
-                Entrez.efetch(
-                    db='nuccore',
-                    id=rsg_acc,
-                    idtype='acc',
-                    rettype='gb',
-                    retmode='xml',
-                ))[0]
+    try : 
+        efr=Entrez.efetch(
+                        db='nuccore',
+                        id=rsg_acc,
+                        idtype='acc',
+                        rettype='gb',
+                        retmode='xml',
+                    )
+    except (RuntimeError,Entrez.URLError) as e : 
+        raise e("Connection issue with NCBI for {}".format(rsg_acc))
+    time.sleep(1e-2)
+    return Entrez.read(efr)[0]
 
 def extract_necessaries_from_rsg_record(rsg,acc) :
 
@@ -322,31 +337,57 @@ def from_clinvar_xml(identifier) :
     h=Entrez.efetch(db='clinvar',id=use_identifier,retmode='xml',idtype='acc',rettype='vcv')
     x=etree.parse(h)
     vararch=x.findall('.//VariationArchive')[0]
-    return parse_variant_name(vararch.attrib['VariationName'])
+    return parse_clinvar_long(vararch.attrib['VariationName'])
 
-def parse_variant_name(clinvar_variant_name) : 
+def parse_clinvar_long(clinvar_variant_name) : 
+
     transcript=clinvar_variant_name.split('.')[0] # will be versionless
+
     protchange=clinvar_variant_name.split('p.')[-1][:-1]
     start_aa=aa_symbol_convert.get(protchange[:3],'UNK_AA')
     installed_aa=aa_symbol_convert.get(protchange[-3:],'UNK_AA')
     res_no=protchange[3:-3]
 
-    return (transcript,res_no,installed_aa)
+    nt_original,nt_installed=parse_cds_change(clinvar_variant_name)
+
+    return dict(identifier=transcript,res_number=res_no,
+                dest_aa=installed_aa,nt_original=nt_original,
+                nt_installed=nt_installed,nts_are_strand_aware=False)
 
 def get_from_clinvar(clinvar_identifier) : 
     if smells_like_transcript_accession(clinvar_identifier) : 
-        return get_single_remote(*parse_variant_name(clinvar_identifier))
-    return get_single_remote(*from_clinvar_xml(clinvar_identifier))
+        return get_single(mode='remote',**parse_clinvar_long(clinvar_identifier))
+    return get_single(mode='remote',**from_clinvar_xml(clinvar_identifier))
 
-def parse_cosmic_mutation_aa(cosmic_mutation_aa) :
+def parse_hgvsp_short(hgvsp_short) :
 
-    protchange=cosmic_mutation_aa.split('p.')[-1]
+    protchange=hgvsp_short.split('p.')[-1]
     start_aa=protchange[0]
     installed_aa=protchange[-1]
     res_no=protchange[1:-1]
 
     return (res_no,installed_aa)
-    
+
+def parse_hgvsp_long(hgvsp_long) :
+
+    m=re.search(r'p\.([A-Za-z]+)([0-9]+)([A-Za-z\*]+)',hgvsp_long)
+
+    if m is None : return ('UNK_AA',-1,'UNK_AA')
+
+    protchange=m.groups()
+    start_aa=aa_symbol_convert.get(protchange[0],'UNK_AA')
+    installed_aa=aa_symbol_convert.get(protchange[-1],'UNK_AA')
+    res_no=int(protchange[1])
+
+    return (start_aa,res_no,installed_aa)
+
+def parse_cds_change(cds_change) :
+
+    m=re.search('c\.[0-9]+([ACGT]+)>([ACGT]+)',cds_change)
+    if m is None : 
+        raise ValueError('Unable to extract nucleotides from CDS (long-style) {}'.format(cds_change))
+    nt_original,nt_installed=m.groups()
+    return nt_original,nt_installed
 
 import requests
 def get_from_cosmic(cosmic_identifier) :
@@ -356,38 +397,51 @@ def get_from_cosmic(cosmic_identifier) :
                 'terms'   : cosmic_identifier,
                 'sf'      : 'GenomicMutationID',
                 'df'      : COSMIC_DF,
-                'grchv'   : 37,
+                'grchv'   : 38, #NOTE
                 'maxList' : 500,
                 })
     cosmic_resp_j=json.loads(cosmic_resp.content.decode())
     cosmic_goods=dict(zip(COSMIC_DF.split(','),cosmic_resp_j[-1][0]))
     xid=_versionless(cosmic_goods['AccessionNumber'])
-    res_no,installed_aa=parse_cosmic_mutation_aa(cosmic_goods['MutationAA'])
+    res_no,installed_aa=parse_hgvsp_short(cosmic_goods['MutationAA'])
+    nt_original,nt_installed=parse_cds_change(cosmic_goods['MutationCDS'])
 
-    esearch_results=Entrez.read(
-            Entrez.esearch(
+    
+    
+
+    esr=Entrez.esearch(
                 db='protein',
                 term='{} AND RefSeq'.format(xid),
                 retmode='xml',
                 idtype='acc',
-    ))
+    )
+    time.sleep(1e-2)
+    esearch_results=Entrez.read(esr)
 
-    protein_id=esearch_results['IdList'][0]
+    protein_id=_versionless(esearch_results['IdList'][0])
 
-    return get_single_remote(protein_id,res_no,installed_aa)
+    return get_single(protein_id,res_no,installed_aa,nt_original=nt_original,nt_installed=nt_installed,nts_are_strand_aware=False)
 
 def core_remote_retrieval(identifier,res_number,dest_aa) : 
     if smells_like_protein_accession(identifier) : 
         acc=_versionless(identifier) 
     elif smells_like_transcript_accession(identifier) : 
-        acc=_versionless(xscript_to_protein_remote(_versionless(identifier)))
+        acc=_versionless(remote_xscript_to_protein(_versionless(identifier)))
     else : 
-        acc=_versionless(gene_to_mane_remote(identifier))
+        acc=_versionless(remote_gene_to_mane(identifier))
 
-    rsg_acc=protein_to_refseqgene_remote(acc)
+    rsg_acc=remote_protein_to_refseqgene(acc)
     rsg=get_refseqgene_record(rsg_acc)
     guts=extract_necessaries_from_rsg_record(rsg,acc)
     return guts
+
+
+def _variant_is_sane(v) : 
+    if v.endo_nt == v.dest_nt : 
+        return False
+    if len(v.endo_nt) > 40 : 
+        return False
+    return True
 
 _context_rc_pattern=re.compile(r'([AGTC]+)\(([AGTC]+)/([AGTC]+)\)([AGTC]+)')
 def _context_rc(context) : 
@@ -401,8 +455,6 @@ def _context_rc(context) :
         ')',
         qrc(grps[0]),
         ])
-
-
 
 
 def _str_find_all(S,sub) : 
@@ -428,7 +480,6 @@ def _unique_variants(variant_iter):
         seen.add(v._udef())
         yield v
         
-
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     if type(hs) == str : 
@@ -443,12 +494,14 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
     from itertools import chain
     from functools import partial
     permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ]
+    logging.info('Set up permutation generator')
     v2s=chain.from_iterable(chain.from_iterable(
             map(
                 lambda argtup : map(lambda p : realhs.permute(argtup[0],*p,sub_win_limit=SUB_WIN_LIMIT),argtup[1]),
                 permute_args)
             )) # each item is a permuted variant
-    v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
+    logging.info('Set up permutation generator')
+    v3s=_unique_variants(filter(_variant_is_sane,filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s))))
 
     outlist=list()
     for e,v in enumerate(v3s) : 
@@ -461,26 +514,38 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                 suf='r'
             if not _context_has_sense_pam(ctxt) : continue
             outlist.append((
-                ctxt,
-                 v.to_dict() | {
+                 {
+                  'editseq' : ctxt ,
                   'design_type' : 'Flex' if is_flex(v) else 'Strict',
                   'AA_reference' : base_reference ,
-                  'NT_reference' : base_reference+'_'+'{:0>3}'.format(e)+suf
-                  }))
+                  'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
+                  } | v.to_dict()
+            ))
 
     return outlist
 
-def get_single_remote(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
 
-    guts=core_remote_retrieval(identifier,res_number,dest_aa)
-    hs=HybridSequence(**guts)
-    cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
-    return cgs
+def get_single(identifier,res_number,dest_aa,nt_original="",nt_installed="",reference=None,nts_are_strand_aware=False,mode='remote') : 
+    logger.debug('    Retrieving sequence information...')
 
-def get_single_local(identifier,res_number,dest_aa,reference=None,nt_original="",nt_installed="") : 
-    guts=core_local_retrieval_single(identifier,res_number,dest_aa)
+
+    match mode.lower() : 
+        case 'remote' : 
+            guts=core_remote_retrieval(identifier,res_number,dest_aa)
+        case 'local' :
+            guts=core_local_retrieval_single(identifier,res_number,dest_aa)
+        case _ :
+            raise ValueError('"mode" must be "local" or "remote"')
+    
+    logger.debug('    Organizing sequence information...')
     hs=HybridSequence(**guts)
+    if guts['strand'] == '-' and not nts_are_strand_aware :
+        logger.debug('   Minus-strand nucleotides supplied without strand awareness')
+        nt_original=qrc(nt_original)
+        nt_installed=qrc(nt_installed)
+    logger.debug('    Generating contexts...')
     cgs=core_context_generation(res_number,dest_aa,hs,base_reference=reference,nt_original=nt_original,nt_installed=nt_installed)
+    logger.debug('    Done.')
     return cgs
 
 def xscript_to_protein_local(xscripts) : 
@@ -549,6 +614,9 @@ def _acc_to_fetchable(protein_acc,padding=100) :
     cds=load_gff('cds')
     protein_acc=_versionless(protein_acc)
     relevant_rows=cds[ cds.protein_id.apply(_versionless).eq(protein_acc) ]
+    if relevant_rows.shape[0] == 0 : 
+        logger.warning('No valid exons for {}, which may be a pseudogene transcript.'.format(protein_acc))
+        return None
     exons=relevant_rows[['start','end']].values
     #acc=(relevant_rows.seqname.iloc[0]).split('.')[0]
     genome_acc=_versionless(relevant_rows.seqname.iloc[0])
@@ -565,16 +633,142 @@ def batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=None) :
     blastout=run(['blastdbcmd','-entry_batch','/tmp/blastjob.txt','-db',blastdb_path,'-outfmt','%f','-out','/tmp/blastout'],
                  capture_output=True)
     from Bio import SeqIO
-    seqs=SeqIO.parse('/tmp/blastout',format='fasta')
-    seq_strs=[ str(s.seq) for s in seqs ]
+    with open('/tmp/blastout') as f : 
+        seqs=SeqIO.parse(f,format='fasta')
+        seq_strs=[ str(s.seq) for s in seqs ]
+
     if len(seq_strs) == 0 : 
         raise ValueError(blastout.stderr)
 
     return seq_strs
 
-def get_multiple_local(file,blastdb_path=None) : 
-    if blastdb_path is None : blastdb_path = BLASTDB_PATH
-    df=pd.read_csv(file,sep='\t').rename(columns=str.lower)
+   #def _scan_vcf_info_for_symbol(vcf_info) : 
+   #    infotags={ ss[0] : ss[1] for s in vcf_info.split(';') for ss in s.split('=') }
+   #    geneinfo=infotags.get('GENEINFO','UNK_GENE:-1')
+   #    return geneinfo.split(':')[0]
+
+
+   #def _minivep(chrom,pos,protein)
+
+   #def _vcf_prep(vcf) : 
+
+   #    if type(vcf) == str : 
+   #        reference_genome == ''
+   #        with open(vcf,'r') as f: 
+   #            for line in f.readlines() : 
+   #                if not line.startswith('#') : break
+   #                lsl=line.strip().lower()
+   #                if 'reference' in lsl : 
+   #                    reference_genome=lsl.split('=')[-1]
+   #                    break
+
+   #        if reference_genome not in {'grch38','hg18'} : 
+   #            logger.warning("""Inferred reference genome "{}", which is not the most recent human genome assembly.
+   #                              Verify that DATA is pointing to the correct genome assembly.""")
+   #                    
+   #        df=pd.read_csv(vcf,sep='\t',comment='#',names='CHROM POS ID REF ALT QUAL FILTER INFO'.split(' ')).rename(columns=str.lower)
+   #    elif type(vcf) == pd.DataFrame :
+   #        df=vcf.copy()
+   #    else : 
+   #        raise ValueError('`vcf` must be a pandas DataFrame or a string encoding a file path')
+
+   #    sym2mane=load_converter('sym2mane')
+   #    df['inferred_symbol']=df.INFO.apply(_scan_vcf_info_for_symbol)
+   #    df['identifier']=df.inferred_symbol.map(sym2mane)
+
+   #    num_issues=df[ df.inferred_symbol.eq('UNK_GENE') | df.identifier.isnull() ].shape[0]
+   #    if num_issues > 0 : 
+   #        logger.warning(""""Unable to map gene and/or protein for {} entries.
+   #                           To fix this issue, populate the 'INFO' column with 'GENEINFO' values""".format(num_issues))
+
+   #    df=df[ df.inferred_symbol.ne('UNK_GENE') & ~df.identifier.isnull() ].copy()
+
+
+
+
+
+def _maf_prep(maf,use_xscript_for_reference=False) :
+
+
+    if type(maf) == str : 
+        df=pd.read_csv(maf,sep='\t',comment='#')
+    elif type(maf) == pd.DataFrame :
+        df=maf.copy()
+    else : 
+        raise ValueError('`maf` must be a pandas DataFrame or a string encoding a file path')
+
+    if ('NCBI_Build' in df.columns) and not (df.iloc[0].NCBI_Build.lower() in {'hg18','grch38'}) : 
+        logger.warning("""{} appears to refer to something other than the hg18/GRCh38 genome build.
+        If this is intended, make sure you are using an appropriate blast database!""".format(df.iloc[0].NCBI_Build))
+
+    df['Hugo_Symbol']=df.Hugo_Symbol.where(~df.Hugo_Symbol.isnull(),'!MISSING SYMBOL')
+    df=df.dropna(subset=['HGVSp'])
+
+    peek_xscript=df['Transcript_ID'].iloc[0]
+    if smells_like_transcript_accession(peek_xscript) : 
+        df['xscript']=df.Transcript_ID.apply(_versionless)
+    elif smells_like_ensembl_transcript(peek_xscript) : 
+        enst2x=load_converter('enst2x')
+        df['xscript']=df.Transcript_ID.map(enst2x)
+    else : 
+        raise ValueError('Could not determine transcript identification format from identifier {}'.format(peek_xscript))
+
+   #if 'RefSeq' in df.columns :
+   #    df['xscript']=np.where(
+   #            ~df.xscript.isnull(),
+   #            df.xscript,
+   #            df.RefSeq.apply(lambda x : _versionless(x.split(';')[0]) if type(x) == str else 'ERR'),
+   #            )
+
+    x2p=load_converter('x2p')
+    df['identifier']=df.xscript.map(x2p)
+
+    bad_xscript_frame=df[ df.identifier.isnull() | df.identifier.eq('ERR') ]
+    nbads=bad_xscript_frame.shape[0]
+    if nbads > 0 : 
+        if nbads < 11 : 
+            logger.warning("""Found the following {} unmappable AA variants: \n{}\n Omitting.\n""".format(nbads,'\n'.join(
+                [ r.Transcript_ID + ' ('+r.Hugo_Symbol+') ' +r.HGVSp for r in bad_xscript_frame.itertuples() ])))
+        else : 
+            logger.warning("""Found {} unmappable AA variants.\n Omitting.\n""".format(nbads))
+
+    df=df[ ~df.identifier.isnull() & df.identifier.ne('ERR') ].copy()
+
+    prot_goods=pd.DataFrame(
+            data=list(df.HGVSp.apply(parse_hgvsp_long).values),
+            columns=['original_aa','site','installed'],
+            index=df.index,
+            )
+    df=df.join(prot_goods)
+    df['nt_original']=df.Reference_Allele
+    df['nt_installed']=np.where(df.Reference_Allele != df.Tumor_Seq_Allele1,df.Tumor_Seq_Allele1,df.Tumor_Seq_Allele2)
+    if ('reference' not in df.columns) and use_xscript_for_reference : 
+        df['reference']=df.Transcript_ID.apply(_versionless)+'_'+df.original_aa+df.site.astype(str)+df.installed
+    elif ('reference' not in df.columns): 
+        df['reference']=df.Hugo_Symbol+'_'+df.original_aa+df.site.astype(str)+df.installed
+
+    predupclean=df.shape[0]
+    df=df.drop_duplicates(subset=['reference','nt_original','nt_installed'])
+    postdupclean=df.shape[0]
+
+    if predupclean > postdupclean : 
+        logger.warning("""Dropped {} instances of duplicated variants.
+                       While AA variants with different installed NT sequences are 
+                       not considered duplicates here, they will be so considered during
+                       summarization, and you may notice that Strict/Flex definitions
+                       are not handled as you would expect.""".format(predupclean-postdupclean))
+
+    return df
+    
+
+def _tabular_prep(table) : 
+    if type(table) == str : 
+        df=pd.read_csv(table,sep='\t').rename(columns=str.lower)
+    elif type(table) == pd.DataFrame :
+        df=table.copy()
+    else : 
+        raise ValueError('`table` must be a pandas DataFrame or a string encoding a file path')
+
     coldiff={'site','installed','identifier'}-set(df.columns)
     if len(coldiff) > 0 : 
         raise ValueError('The following columns were not found in tabular input : {}'.format(repr(coldiff)))
@@ -589,7 +783,7 @@ def get_multiple_local(file,blastdb_path=None) :
 
     peek=df['identifier'].iloc[0]
     if smells_like_protein_accession(peek) : 
-        df['identifier']=df.identifier.map(_versionless)
+        df['identifier']=df.identifier.apply(_versionless)
     elif smells_like_transcript_accession(peek) : 
         df['identifier']=df.identifier.map(xscript_to_protein_local)
     elif _dtint(peek) : # GeneID
@@ -600,16 +794,76 @@ def get_multiple_local(file,blastdb_path=None) :
         sym2mane=load_converter('sym2mane')
         df['identifier']=df.identifier.map(sym2mane)
 
-    uacc=np.unique(df.identifier.values)
+    return df
+
+def _starccg(ccg_args) : 
+    return core_context_generation(*ccg_args)
+
+def _contexts_from_dataframe(frame) : 
+    jobs=[ (r.site,r.installed,r.identifier,r['reference'],r.nt_original,r.nt_installed) for x,r in frame.iterrows()]
+    procs=len(os.sched_getaffinity(0))
+    #procs=4
+    with mp.Pool(processes=procs) as p : 
+        contexts=[ x for x in tqdm(p.imap_unordered(_starccg,jobs),total=len(jobs),bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}') ]
+    from functools import reduce
+    contexts=reduce(list.__add__,contexts)
+
+    return contexts
+
+def get_metatabular_local(table,table_type='house',blastdb_path=None,use_xscript_for_reference=False) : 
+    if blastdb_path is None : blastdb_path = BLASTDB_PATH
+
+    match table_type.lower() : 
+        case 'house' | 'h' :  
+            df=_tabular_prep(table)
+        case 'maf' | 'm' : 
+            df=_maf_prep(table,use_xscript_for_reference=use_xscript_for_reference)
+        case _ :
+            raise ValueError('Unable to interpret table_type {}'.format(table_type))
+
+    setup_hybridseqs_batch(np.unique(df.identifier.values),blastdb_path=blastdb_path)
+    logger.info('    Finished setting up sequence data.')
+    for x,r in df.iterrows() : 
+        ui=r.identifier
+        rn=r.reference
+        if not os.path.exists('/tmp/{}.pickle'.format(ui)) : 
+            logger.warning('Exons could not be located for {} (accession {}). Omitting.'.format(rn,ui))
+
+    logger.info('    Generating contexts...')
+    contexts=_contexts_from_dataframe(df)
+    logger.info('    Done.')
+
+    unique_input_aa_refs=set(df.reference.unique())
+    unique_context_aa_refs={ c['AA_reference'] for c in contexts }
+    if unique_input_aa_refs != unique_context_aa_refs :
+        logger.warning("""The following AA mutations were lost during NT context generation,
+                          probably due to a lack of available PAM sites : {}""".format(
+                        ', '.join(sorted(list(unique_input_aa_refs - unique_context_aa_refs)))))
+
+    logger.info('    Generated {} contexts for {} variants.'.format(
+                len(contexts),len(unique_context_aa_refs),
+                ))
+
+    return contexts
+
+
+def setup_hybridseqs_batch(uacc,blastdb_path=None) : 
 
     if len(uacc) == 1 : 
         necessaries=[ get_necessaries_from_acc_single(uacc[0]), ]
     else: 
-        procs=len(os.sched_getaffinity(0))
+        procs=_get_core_count(limit=False)
         with mp.Pool(processes=procs) as p : 
-            blastdbcmd_necessaries=list(p.map(_acc_to_fetchable,uacc))
+            if logger.level >= logging.INFO :
+                blastdbcmd_necessaries=[ n for n in tqdm(p.imap(_acc_to_fetchable,uacc),total=len(uacc),
+                                            desc='Fetching nt sequences for accessions...',
+                                            bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
+                                         ]
+            else : 
+                blastdbcmd_necessaries=[ n for n in p.imap(_acc_to_fetchable,uacc) ]
             #ordered, matching uacc
 
+        blastdbcmd_necessaries=[ bn for bn in blastdbcmd_necessaries if bn is not None ]
         ntseqs=batch_blastdbcmd(blastdbcmd_necessaries,blastdb_path=blastdb_path)
         #ordered, matching uacc
 
@@ -620,18 +874,6 @@ def get_multiple_local(file,blastdb_path=None) :
 
     for n in necessaries : 
         save_hs(n,'/tmp/'+n['name']+'.pickle')
-
-
-    jobs=[ (r.site,r.installed,r.identifier,r['reference'],r.nt_original,r.nt_installed) for x,r in df.iterrows()]
-
-    procs=len(os.sched_getaffinity(0))
-    with mp.Pool(processes=procs) as p : 
-        contexts=p.starmap(core_context_generation,jobs)
-    from functools import reduce
-    return reduce(list.__add__,contexts)
-
-
-
 
     
 # this line gets you the relevant coordinates of a gene under
@@ -648,6 +890,12 @@ def get_multiple_local(file,blastdb_path=None) :
 
 
 
+_complements={ 'A' : 'T' ,
+ 'T' : 'A',
+ 'C' : 'G', 
+ 'G' : 'C',
+ 'N' : 'N' }
+
 def qrc(s) : 
     """ quick reverse complement"""
     o=''
@@ -656,11 +904,6 @@ def qrc(s) :
         o+=_complements[s[i]]
     return o
 
-_complements={ 'A' : 'T' ,
- 'T' : 'A',
- 'C' : 'G', 
- 'G' : 'C',
- 'N' : 'N' }
 
 def qt(s,frame=0) : 
     """quick translation"""
@@ -798,7 +1041,6 @@ class HybridSequence(object) :
 
         if self.debug : print(f"{self.name} : Did copyovers.") ; sys.stdout.flush()
         
-        # something in here is causing a very big lag!
         self.ntindices=np.arange(startcoord,startcoord+len(ntseq),1)
         if self.debug : print(f"{self.name} : found ntindices.") ; sys.stdout.flush()
         #self.exonmask=self.iscoding(self.ntindices)
@@ -869,6 +1111,14 @@ class HybridSequence(object) :
 
         # find mask site and nucleotides at that site
         array_indices_at_site=np.argwhere(self.aaindices == mut_pos).ravel()
+
+        if len(array_indices_at_site) == 0 : 
+            logger.warning("""{} does not have array indices including {},
+                             which may indicate malformed input and/or a failed
+                             NCBI<->Ensembl conversion""".format(self.name,mut_pos))
+            return 
+            
+
         if self.debug: print(self.name,':',mut_pos,dest_mut,'spans',array_indices_at_site) ; sys.stdout.flush()
         #mask_site=(self.aaindices == mut_pos)
         ntis_at_site=self.ntindices[array_indices_at_site]
@@ -890,7 +1140,14 @@ class HybridSequence(object) :
         if self.debug: print(self.name,':',mut_pos,dest_mut,'proper exocodons are',proper_exocodons) ; sys.stdout.flush()
         if self.debug: print(self.name,':',mut_pos,dest_mut,'following nt array indices',array_indices_at_site) ; sys.stdout.flush()
 
-        ntspan=slice(array_indices_at_site.min(),array_indices_at_site.max()+1)
+        try : 
+            ntspan=slice(array_indices_at_site.min(),array_indices_at_site.max()+1)
+        except BaseException as e : 
+            print()
+            print(self.name,':',mut_pos,dest_mut)
+            print()
+            raise e
+
         for i,ec in enumerate(proper_exocodons) : 
             if self.debug: print(self.name,':',mut_pos,dest_mut,'working on exocodon',i,ec,'<--',self.ntseq[ntspan]) ; sys.stdout.flush()
 
@@ -1001,6 +1258,28 @@ class HybridSequence(object) :
                 outpams.append((pam,'-'))
         return outpams
 
+    def pam_for_spacer(self,spacer: str,multiple=False) :
+
+        if multiple : mres=list()
+        for query,strand in zip([spacer,qrc(spacer)],['+','-']) : 
+
+            if strand == '+' :
+                idx2pam=lambda i : i+20
+            else :
+                idx2pam=lambda i : i-1
+
+            for where_spacer_start in _str_find_all(self.ntseq,query) : 
+                if where_spacer_start > 0 : 
+                    pamloc=idx2pam(where_spacer_start)
+                    if multiple :
+                        mres.append((pamloc,strand))
+                    else :
+                        return (pamloc,strand)
+
+        if multiple : return mres
+        return (-1,'?')
+        
+
     def permute(self,variant,pam,pam_strand,nsublimit=3,allow4=False,sub_win_limit=30) : 
         """ Design alternative variants based on near-PAM permutations guided by Li's rules"""
         #raise ValueError("Variant.permute on hold.")
@@ -1059,13 +1338,19 @@ class HybridSequence(object) :
         else : 
             raise ValueError("Strand must be '+' or '-', received "+strand)
 
-        sindices=np.indices(mmmask.shape)[0]
-        if not any(mmmask) : 
-            sindexmin=permutables.min()
-            sindexmax=permutables.max()
-        else : 
-            sindexmin=sindices[mmmask].min()
-            sindexmax=sindices[mmmask].max()
+        try : 
+            sindices=np.indices(mmmask.shape)[0]
+            if not any(mmmask) : 
+                sindexmin=permutables.min()
+                sindexmax=permutables.max()
+            else : 
+                    sindexmin=sindices[mmmask].min()
+                    sindexmax=sindices[mmmask].max()
+        except BaseException as e : 
+            print()
+            print(variant)
+            print()
+            raise e
 
         context_min=min([sindexmin,permutables.min()])
         context_max=max([sindexmax,permutables.max()])

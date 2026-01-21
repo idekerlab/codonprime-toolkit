@@ -9,6 +9,7 @@ import json
 CHUNKSIZE=2000
 #INFILE=sys.argv[1]
 INFILE='GRCh38_latest_genomic.gff.gz'
+CONVERTER_INFILE='ensembl_ncbi_converter_latest.tsv.gz'
 
 linecount=0
 with gzip.open(INFILE,'rb') as f:
@@ -72,6 +73,7 @@ def sanitize(catted) :
 def chunker(chunk) :
     aframe=pd.DataFrame(list(chunk.attribute.apply(expand_attributes).values)).set_axis(chunk.index,axis=0)
     catted=pd.concat([chunk,aframe],axis=1,ignore_index=False)
+    catted=catted[ catted.seqname.str.startswith('NC') ].copy()
 
     return  catted
 
@@ -80,20 +82,28 @@ def write_converter(converter_dict,fp) :
         f.write(json.dumps(converter_dict).encode())
 
 dandv=lambda k : _versionless(dekey(k))
-def c1(df) :
+def make_x2p(df) :
     write_converter(df.assign(Parent=df.Parent.apply(dandv)).set_index('Parent').ID.apply(dandv).to_dict(),'x2p.json.gz')
-def c2(df) :
+def make_p2x(df) :
     write_converter(df.assign(ID=df.ID.apply(dandv)).set_index('ID').Parent.apply(dandv).to_dict(),'p2x.json.gz')
-def c3(df) :
+def make_e2s(df) :
     write_converter(df.assign(GeneID=df.GeneID.astype(int)).set_index('GeneID').Name.to_dict(),'e2s.json.gz')
-def c4(df) :
+def make_s2e(df) :
     write_converter(df.assign(GeneID=df.GeneID.astype(int)).set_index('Name').GeneID.to_dict(),'s2e.json.gz')
-def c5(df) :
+def make_sym2mane(df) :
     df=df[ df.tag.str.contains('MANE Select',na=False) ].copy()
     write_converter(df.set_index('gene').ID.apply(dandv).to_dict(),'sym2mane.json.gz')
-def c6(df) :
+def make_mane2sym(df) :
     df=df[ df.tag.str.contains('MANE Select',na=False) ].copy()
     write_converter(df.assign(ID=df.ID.apply(dandv)).set_index('ID').gene.to_dict(),'mane2sym.json.gz')
+def make_x2enst(df) : 
+    df=df.dropna(subset='Ensembl')
+    df=df.assign(ID=df.ID.apply(dandv),Ensembl=df.Ensembl.apply(_versionless))
+    write_converter(df.set_index('ID').Ensembl.to_dict(),'x2enst.json.gz')
+def make_enst2x(df) : 
+    df=df.dropna(subset='Ensembl')
+    df=df.assign(ID=df.ID.apply(dandv),Ensembl=df.Ensembl.apply(_versionless))
+    write_converter(df.set_index('Ensembl').ID.to_dict(),'enst2x.json.gz')
 
 FEATURE_TYPES=( 'exon','mRNA','gene','CDS' )
 
@@ -123,29 +133,28 @@ def qiter(iqk) :
 def qconcat(iqk) :
     return pd.concat(qiter(iqk))
 
-def main():
+if __name__ == '__main__':
 
-    with mp.Pool(processes=8) as p :
-        exon_chunks = []
-        rna_chunks = []
-        gene_chunks = []
-        cds_chunks = []
+    exon_chunks = []
+    rna_chunks = []
+    gene_chunks = []
+    cds_chunks = []
 
-        with mp.Pool(processes=8) as p:
-            print('Organizing ...')
-            cts = tqdm(p.imap_unordered(shabti, csv_reader), total=total_chunks)
-            for exon_ch, rna_ch, gene_ch, cds_ch in cts:
-                exon_chunks.append(exon_ch)
-                rna_chunks.append(rna_ch)
-                gene_chunks.append(gene_ch)
-                cds_chunks.append(cds_ch)
+    with mp.Pool(processes=8) as p:
+        print('Organizing ...')
+        cts = tqdm(p.imap_unordered(shabti, csv_reader), total=total_chunks)
+        for exon_ch, rna_ch, gene_ch, cds_ch in cts:
+            exon_chunks.append(exon_ch)
+            rna_chunks.append(rna_ch)
+            gene_chunks.append(gene_ch)
+            cds_chunks.append(cds_ch)
 
-        gene = pd.concat(gene_chunks, ignore_index=True)
-        cds = pd.concat(cds_chunks, ignore_index=True)
-        rna = pd.concat(rna_chunks, ignore_index=True)
-        exon = pd.concat(exon_chunks, ignore_index=True)
+    gene = pd.concat(gene_chunks, ignore_index=True)
+    cds = pd.concat(cds_chunks, ignore_index=True)
+    rna = pd.concat(rna_chunks, ignore_index=True)
+    exon = pd.concat(exon_chunks, ignore_index=True)
 
-        print('    Done.')
+    print('    Done.')
 
     print('Filtering ...')
     valid_biotypes=[ s for s in gene.gene_biotype.unique() if 'RNA' not in s  ]
@@ -154,6 +163,7 @@ def main():
 
     rsrc=[ s for s in rna.source.unique() if 'RefSeq' in s]
     rna=sanitize(rna.query('(Parent in @valid_genes) and (source in @rsrc)').copy())
+    rna=rna.dropna(subset='transcript_id')
 
     rnaids=rna.ID.unique()
     exon=sanitize(exon.query('Parent in @rnaids').copy())
@@ -170,19 +180,23 @@ def main():
 
         print('Writing converters ...')
 
-        ares_wc1=p.apply_async(c1,[cds,])
-        ares_wc2=p.apply_async(c2,[cds,])
-        ares_wc3=p.apply_async(c3,[gene,])
-        ares_wc4=p.apply_async(c4,[gene,])
-        ares_wc5=p.apply_async(c5,[cds,])
-        ares_wc6=p.apply_async(c6,[cds,])
+        ares_make_x2p=p.apply_async(make_x2p,[cds,])
+        ares_make_p2x=p.apply_async(make_p2x,[cds,])
+        ares_make_e2s=p.apply_async(make_e2s,[gene,])
+        ares_make_s2e=p.apply_async(make_s2e,[gene,])
+        ares_make_sym2mane=p.apply_async(make_sym2mane,[cds,])
+        ares_make_mane2sym=p.apply_async(make_mane2sym,[cds,])
+        ares_make_x2enst=p.apply_async(make_x2enst,[rna,])
+        ares_make_enst2x=p.apply_async(make_enst2x,[rna,])
 
-        ares_wc1.get()
-        ares_wc2.get()
-        ares_wc3.get()
-        ares_wc4.get()
-        ares_wc5.get()
-        ares_wc6.get()
+        ares_make_x2p.get()
+        ares_make_p2x.get()
+        ares_make_e2s.get()
+        ares_make_s2e.get()
+        ares_make_sym2mane.get()
+        ares_make_mane2sym.get()
+        ares_make_x2enst.get()
+        ares_make_enst2x.get()
 
         print('    Done.')
         sys.exit(0)
@@ -192,6 +206,3 @@ def main():
     #sanitize(pd.concat(rna_chunks)).to_hdf('gff.hdf',key='mRNA')
     #sanitize(pd.concat(cds_chunks)).to_hdf('gff.hdf',key='CDS')
     #sanitize(pd.concat(gene_chunks)).to_hdf('gff.hdf',key='gene')
-
-if __name__ == '__main__':
-    main()

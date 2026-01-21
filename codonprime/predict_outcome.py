@@ -99,12 +99,12 @@ class CodonPrimeModel:
     # ==========================
 
     def _load_model_config(self, mconfig_dir: str):
-        print("--- loading model config ---")
+        #print("--- loading model config ---")
         mconfig, options = get_saved_config(mconfig_dir)
         return mconfig, options
 
     def _build_base_model(self, mconfig, options):
-        print("--- building model ---")
+        #print("--- building model ---")
         model_config = mconfig["model_config"]
         models, z_dim = build_codonPrime_model(
             model_config=model_config,
@@ -115,7 +115,7 @@ class CodonPrimeModel:
         return models, z_dim
 
     def _load_model_statedict_(self, models, model_dir: str):
-        print("--- loading trained model ---")
+        #print("--- loading trained model ---")
         device = self.device
         fdtype = self.fdtype
         state_dict_dir = os.path.join(model_dir, "model_statedict")
@@ -197,13 +197,13 @@ class CodonPrimeModel:
         Preprocess df that already has seqfeat_xz + 'Correction_Type' +
         'wide_initial_target' / 'wide_mutated_target'.
         """
-        print("--- processing input data frame (CodonPrime) ---")
+        #print("--- processing input data frame (CodonPrime) ---")
         df = df.copy().reset_index(drop=True)
         pe_seq_processor = PESeqProcessor()
 
         # One-hot encode correction types if not present
         if "correction_type_categ" not in df:
-            print("--- creating correction type categories ---")
+            #print("--- creating correction type categories ---")
             correction_categs = ["Deletion", "Insertion", "Replacement"]
             df["correction_type_categ"] = pd.Categorical(
                 df["Correction_Type"], categories=correction_categs
@@ -215,7 +215,7 @@ class CodonPrimeModel:
 
         # seq_id if missing
         if "seq_id" not in df:
-            print("--- creating seq_id ---")
+            #print("--- creating seq_id ---")
             df["seq_id"] = [f"seq_{i}" for i in range(df.shape[0])]
 
         # Align wide sequences
@@ -268,7 +268,7 @@ class CodonPrimeModel:
         num_mut_cols,
         y_ref=None,
     ):
-        print("--- creating datatensor ---")
+        #print("--- creating datatensor ---")
         if y_ref is None:
             y_ref = []
         dtensor = create_datatensor(
@@ -287,7 +287,7 @@ class CodonPrimeModel:
         """
         Single model, single cell type → plain DataLoader.
         """
-        print("--- creating dataloader ---")
+        #print("--- creating dataloader ---")
         dloader = DataLoader(
             dtensor,
             batch_size=batch_size,
@@ -344,18 +344,18 @@ class CodonPrimeModel:
         )
 
         # 🟢 DEBUG: Inspect one dtensor sample
-        print("\n--- Inspecting one sample from dtensor ---")
-        sample = dtensor[0]
-        print(f"Number of items in sample: {len(sample)}")
-        for i, item in enumerate(sample):
-            if torch.is_tensor(item):
-                print(f"  Item {i}: tensor, shape={tuple(item.shape)}, dtype={item.dtype}")
-            else:
-                print(f"  Item {i}: type={type(item)}, value={item}")
+        #print("\n--- Inspecting one sample from dtensor ---")
+        #sample = dtensor[0]
+        #print(f"Number of items in sample: {len(sample)}")
+        #for i, item in enumerate(sample):
+        #    if torch.is_tensor(item):
+        #        print(f"  Item {i}: tensor, shape={tuple(item.shape)}, dtype={item.dtype}")
+        #    else:
+        #        print(f"  Item {i}: type={type(item)}, value={item}")
 
         # Optionally verify seqlevel_feat tensor
-        print(f"seqlevel_feat shape: {dtensor.seqlevel_feat.shape}")
-        print(f"seqlevel_feat_colnames ({len(dtensor.seqlevel_feat_colnames)}): {dtensor.seqlevel_feat_colnames}\n")
+        #print(f"seqlevel_feat shape: {dtensor.seqlevel_feat.shape}")
+        #print(f"seqlevel_feat_colnames ({len(dtensor.seqlevel_feat_colnames)}): {dtensor.seqlevel_feat_colnames}\n")
 
         # Continue with standard DataLoader creation
         dloader = self._construct_dloader(dtensor, batch_size)
@@ -431,7 +431,8 @@ class CodonPrimeModel:
         has_true = False
 
         with torch.no_grad():
-            for samples_batch in tqdm(dloader):
+            #for samples_batch in tqdm(dloader):
+            for samples_batch in dloader:
                 # with labels
                 if len(samples_batch) == 12:
                     (
@@ -625,7 +626,8 @@ class CodonPrimeModel:
         out_tb = {}
         tseqids = set(seqsids_lst).intersection(set(df["seq_id"].unique()))
 
-        for tseqid in tqdm(tseqids):
+        #for tseqid in tqdm(tseqids):
+        for tseqid in tseqids:
             out_tb[tseqid] = Viz_PESeqs().viz_align_initmut_seq(
                 df,
                 tseqid,

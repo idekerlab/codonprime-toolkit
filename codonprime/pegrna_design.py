@@ -40,13 +40,13 @@ from Bio.SeqUtils import MeltingTemp as mt
 import pandas as pd
 import os
 import time
-import torch.multiprocessing as mp
+#import torch.multiprocessing as mp #NOTE
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
 # --- quick toggle: search-only mode (skip features/model) ---
 CP_SEARCH_ONLY = os.getenv("CP_SEARCH_ONLY", "0") == "1"
 CP_FEATURE_ONLY  = os.getenv("CP_FEATURE_ONLY", "0") == "1"
 
-mp.set_start_method("spawn", force=True)
+#mp.set_start_method("spawn", force=True)#NOTE
 import argparse
 import warnings
 from Bio import BiopythonDeprecationWarning
@@ -165,6 +165,11 @@ def primesequenceparsing(sequence: str) -> object:
 
     editposition_left = len(five_prime_seq)
     editposition_right = len(three_prime_seq)
+
+    if mutation_type in {'1bpReplacement','MultibpReplacement'} : # MK 1/9/26
+        edited_seq=edited_seq.upper()
+        edited_seq=''.join([ ce if co == ce else ce.lower() for co,ce in zip(original_seq,edited_seq) ])
+
     return original_base, edited_base, original_seq, edited_seq, editposition_left, editposition_right, mutation_type, correction_length, basebefore_temp, baseafter_temp
 
 
@@ -571,7 +576,7 @@ def pegRNA_searching(
                                   startposition + protospacerlength - 3 + len(RTseq[rto])]
 
                 rows.append({
-                    'Seq_name': name,
+                    'AA_reference': name,
                     'Input_Sequence': sequence,
                     'Original_Sequence': original_seq,
                     'Edited_Sequence': edited_seq,
