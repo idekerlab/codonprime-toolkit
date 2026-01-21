@@ -2,6 +2,7 @@
 CodonPrime
 ===========
 
+CodonPrime
 
 |a| |b| |c|
 
@@ -24,10 +25,10 @@ CodonPrime
 .. * Source code: https://github.com/idekerlab/codonprime
 
 
-
 Dependencies
 ------------
 
+* `Python 3.10 <https://python.org/>`__
 * `requests <https://pypi.org/project/requests>`__
 * `biopython <https://pypi.org/project/biopython>`__
 * `pandas <https://pypi.org/project/pandas>`__
@@ -47,24 +48,42 @@ Dependencies
 * `Levenshtein <https://pypi.org/project/Levenshtein>`__
 * `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
 
-Compatibility
--------------
+Optional
+^^^^^^^^
 
-* Python 3.10
+* `NCBI Blast <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`__
+
+System requirements
+-------------------
+* Linux operating system, including Windows Subsystem for Linux.
+* Testing has been conducted on Ubuntu 24.04 LTS and Ubuntu 25.04
 
 Installation
 ------------
 
-.. code-block::
+.. code::
 
    git clone https://github.com/idekerlab/codonprime
    cd CodonPrime
    pip install -r requirements_dev.txt
    make install
 
-After this point, you can run CodonPrime in ``remote`` mode, which will fetch
-relevant sequence data from NCBI. However, it is **highly** recommended that you run
-the following to setup local sequence retrieval: 
+The above should take no more than a few minutes.
+After this point, you can run CodonPrime for single
+amino-acid variants only, since reference sequence retrieval
+will rely on real-time sequence fetching (see below).
+
+
+For tabular/batch input, it is required to set up local
+sequence retrieval. This requires parts of the NCBI-BLAST+
+toolkit, for which you can find precompiled binaries at
+the `NCBI FTP site <https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/>`_
+
+These must be in your ``$PATH`` for proper execution.
+
+Then, execute the following : 
+
+.. code::
 
 .. code-block::
 
@@ -76,50 +95,16 @@ the following to setup local sequence retrieval:
 The above code will download the current NCBI human genome build and annotations,
 and build a matching BLAST database. It will also package relevant annotations
 in a lightweight fashion for fast access. The whole process should not take more
-than a few minutes. After successful completion
-Should you wish, you can remove ``GRCh38_latest_genomic.fna.gz`` and ``GRCh38_latest_genomic.gff.gz`` without consequence.
+than a few minutes.
 
-If you opt **not** to do so, any commands will require remote retrieval from NCBI,
-and tabular input will not function (although it is planned).
-
-.. note:: 
-   No support for non-human organisms so far.
-
-
-
-.. Run **make** command with no arguments to see other build/deploy options including creation of Docker image
-
-    .. code-block::
-
-       make
-
-    Output:
-
-    .. code-block::
-
-   clean                remove all build, test, coverage and Python artifacts
-   clean-build          remove build artifacts
-   clean-pyc            remove Python file artifacts
-   clean-test           remove test and coverage artifacts
-   lint                 check style with flake8
-   test                 run tests quickly with the default Python
-   test-all             run tests on every Python version with tox
-   coverage             check code coverage quickly with the default Python
-   docs                 generate Sphinx HTML documentation, including API docs
-   servedocs            compile the docs watching for changes
-   testrelease          package and upload a TEST release
-   release              package and upload a release
-   dist                 builds source and wheel package
-   install              install the package to the active Python's site-packages
-   dockerbuild          build docker image and store in local repository
-   dockerpush           push image to dockerhub
-
-Usage
+Demo
 -----
 
 Basic usage is : 
 
-.. code-block::
+Notes
+^^^^^
+#. Areas of ongoing work :
 
     codonprime-cli [-h] {command} [options]
 
