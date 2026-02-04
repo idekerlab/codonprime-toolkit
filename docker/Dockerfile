@@ -65,10 +65,8 @@ RUN ls -l /opt/miniconda/envs/base310/lib/python3.10/site-packages/genet/models
 RUN cd /blastdb && \
     /opt/miniconda/envs/base310/bin/python /tmp/codonprime/data/package_gff.py \
 
+RUN chmod +x /tmp/codonprime/docker/run.sh
 
-
-USER $MAMBA_USER
-
-ENTRYPOINT ["/opt/miniconda/envs/base310/bin/codonprime-cli.py"]
+ENTRYPOINT ["/tmp/codonprime/docker/run.sh"]
 # "--data", "/blastdb", "--blastdb", "/blastdb/hg38", "--model_root_dir", "/tmp/codonprime/trained_models/exp_2025-11-20_23-00-00/train_val"
 CMD ["--help"]
