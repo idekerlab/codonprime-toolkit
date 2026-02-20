@@ -330,7 +330,7 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
     locallogger=logging.getLogger(__name__)
     locallogger.setLevel(loglevel)
 
-    if triage is not None : 
+    if triage <= 0 : 
         locallogger.debug('Loading model for guide-level triage')
         with open(os.path.join(datapath,'triage_model.pickle'),'rb') as f : 
             import pickle
@@ -355,11 +355,11 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
         peg_df=pegrna_design.compute_pegRNA_features(peg_df)
         peg_df['pam_disrupted']=peg_df.RTT_rc.apply(pam_disrupted)
 
-        if triage is not None : 
+        if triage <= 0 : 
             pred_scores=est.predict(scaler.fit_transform(peg_df[_triage_feature_columns]))
             peg_df['tmp_pred_scores']=pred_scores
             peg_df['tmp_seqrank']=peg_df.groupby('AA_reference').tmp_pred_scores.rank(ascending=False,method='min')
-            rankthresh=abs(triage)*10
+            rankthresh=max(abs(triage)*10,10)
             peg_df=peg_df.query('(tmp_seqrank < @rankthresh) or (tmp_pred_scores >= @triage)').drop(
                 columns=['tmp_pred_scores','tmp_seqrank'])
 
@@ -456,7 +456,10 @@ if __name__ == '__main__' :
     if not os.path.isdir(ppp.DATA_PATH) : 
         raise FileNotFoundError("{} is not a directory.".format(ns['data']))
 
-    if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') and not ns['blastdb'].lower() == 'remote' : 
+    if not os.path.exists(ppp.BLASTDB_PATH+'.ndb') and not any([ 
+        ns['blastdb'].lower() == 'remote',
+        ns.get('cosmic') is not None,
+        ns.get('clinvar') is not None, ]) : 
         raise FileNotFoundError("{} is not a valid BLAST database prefix.".format(ns['blastdb']))
 
     match ns.get('cmd') : 
@@ -676,7 +679,7 @@ if len(contexts) > 0 :
             pred_scores=triage_scores_st(bigfeat,ppp.DATA_PATH)
             bigfeat['tmp_pred_scores']=pred_scores
             bigfeat['tmp_seqrank']=bigfeat.groupby('AA_reference').tmp_pred_scores.rank(ascending=False,method='min')
-            rankthresh=abs(triage_level)*10
+            rankthresh=max(abs(triage_level)*10,10)
 
             bigfeat=bigfeat.query('(tmp_seqrank < @rankthresh) or (tmp_pred_scores >= @triage_level)').drop(
                 columns=['tmp_pred_scores','tmp_seqrank'])

@@ -5,9 +5,7 @@ Credits
 Developers
 ----------------
 
-* Marcus Kelly <m3kelly@ucsd.edu>
+* Xiaoyu Zhao <xiz140@ucsd.edu>
+* Marcus R. Kelly <m3kelly@ucsd.edu>
+* Christopher Churas <cchuras@ucsd.edu>
 
-Contributors
-------------
-
-None yet. Why not be the first?
