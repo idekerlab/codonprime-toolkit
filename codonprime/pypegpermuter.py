@@ -479,7 +479,14 @@ def _unique_variants(variant_iter):
             continue
         seen.add(v._udef())
         yield v
-        
+
+def _permuted_variant_gen(hs,variant_generator) : 
+    for v in variant_generator : 
+        yield(iter([v]))
+        pams=hs.pams_for_variant(v,max_dist=SUB_WIN_LIMIT+5)
+        for p in pams : 
+            yield hs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT)
+
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     if type(hs) == str : 
@@ -493,13 +500,9 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
     vs=realhs.gen_vcs_by_aa(int(res_number),str(dest_aa)) # now a generator
     from itertools import chain
     from functools import partial
-    permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ]
+    #permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ]
     logging.info('Set up permutation generator')
-    v2s=chain.from_iterable(chain.from_iterable(
-            map(
-                lambda argtup : map(lambda p : realhs.permute(argtup[0],*p,sub_win_limit=SUB_WIN_LIMIT),argtup[1]),
-                permute_args)
-            )) # each item is a permuted variant
+    v2s=chain.from_iterable(_permuted_variant_gen(realhs,vs))
     logging.info('Set up permutation generator')
     v3s=_unique_variants(filter(_variant_is_sane,filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s))))
 
