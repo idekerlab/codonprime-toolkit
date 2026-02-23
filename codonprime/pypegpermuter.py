@@ -27,19 +27,27 @@ BLASTDB_PATH=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],
 DATA_PATH=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],"../data"))
 SUB_WIN_LIMIT=30
 
+
+if float(Bio.__version__) > 1.85 : 
+    _bio_align_score_kws=dict(left_insertion_score=-10,
+                              right_insertion_score=-10,
+                              left_deletion_score=-0,
+                              right_deletion_score=-0)
+else : 
+    _bio_align_score_kws=dict(
+                              target_left_gap_score=-10,
+                              target_right_gap_score=-10,
+                              query_left_gap_score=-0,
+                              query_right_gap_score=-0)
+
 ALIGNER=Bio.Align.PairwiseAligner(match_score=2,
                                   mismatch_score=-1,
                                   open_gap_score=-3,
                                   extend_gap_score=-1,
                                   mode='global',
-                                  left_insertion_score=-10,
-                                  right_insertion_score=-10,
-                                  left_deletion_score=-0,
-                                  right_deletion_score=-0)
-                                 #target_left_gap_score=-10,
-                                 #target_right_gap_score=-10,
-                                 #query_left_gap_score=-0,
-                                 #query_right_gap_score=-0)
+                                  **_bio_align_score_kws,
+                                  )
+
 Entrez.email='armitage@miskatonic.edu'
 codon_chart={
   "A": ("GCT", "GCC", "GCA", "GCG"),
@@ -383,7 +391,7 @@ def parse_hgvsp_long(hgvsp_long) :
 
 def parse_cds_change(cds_change) :
 
-    m=re.search('c\.[0-9]+([ACGT]+)>([ACGT]+)',cds_change)
+    m=re.search(r'c\.[0-9]+([ACGT]+)>([ACGT]+)',cds_change)
     if m is None : 
         raise ValueError('Unable to extract nucleotides from CDS (long-style) {}'.format(cds_change))
     nt_original,nt_installed=m.groups()
