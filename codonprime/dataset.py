@@ -209,12 +209,12 @@ class SeqFeatNormalizer:
 
         if self.scaler_instance is None:
             #scaler = scaler_cls()
-            print('Creating new scaler instance')
+            #print('Creating new scaler instance')
             scaler = StandardScaler()
             scaler.fit(df[valid_cols])
         else : 
             with open(self.scaler_instance,'rb') as f : 
-                print('Loading scaler instance from {}'.format(self.scaler_instance))
+                #print('Loading scaler instance from {}'.format(self.scaler_instance))
                 scaler=pickle.load(f)
 
         self.normalizer_dict[scaler_key] = scaler
