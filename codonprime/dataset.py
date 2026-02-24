@@ -16,6 +16,7 @@ from typing import Optional, List, Dict, Union
 
 import torch
 from torch.utils.data import Dataset
+from codonprime import logger
 
 class PEDataTensor(Dataset):
     """
@@ -137,8 +138,16 @@ class SeqFeatNormalizer:
     def __init__(
         self,
         feature_list: Optional[List[str]] = None,
-        normalizer_dict: Optional[Dict[str, object]] = None
+        normalizer_dict: Optional[Dict[str, object]] = None,
+        scaler_instance=None,
     ):
+        """
+        regarding scaler_instance :
+                if None, the model will instantiate a new StandardScaler. This should only
+                    be used when training a new model.
+                if str, then the model will load a pickled sklearn.preprocessing.StandardScaler from
+                the designated file path.
+        """
         self.normalizer_dict = normalizer_dict or {}
 
         # Default feature groups (used if no custom list is provided)
@@ -163,6 +172,8 @@ class SeqFeatNormalizer:
         else:
             self.feature_list = [col for group in self.default_groups.values() for col in group]
 
+        self.scaler_instance=scaler_instance
+
     def normalize_cont_cols(
         self,
         df: pd.DataFrame,
@@ -171,17 +182,21 @@ class SeqFeatNormalizer:
     ) -> List[str]:
         #print(f'--- Using {normalize_opt} normalization ---')
 
-        scaler_cls = {
-            'standardize': StandardScaler,
-            'minmax': MinMaxScaler,
-            'max': MaxAbsScaler
-        }.get(normalize_opt.lower())
+        if normalize_opt != 'standardize' : 
+            logger.warning('the `normalize_opt` keyword argument is deprecated. Ignoring')
 
-        if scaler_cls is None:
-            if normalize_opt == 'none':
-                #print('--- No normalization ---')
-                return self.use_raw_cont_cols(df, suffix='_raw')
-            raise ValueError(f"Unknown normalization option: {normalize_opt}")
+        #better not to tempt the user with such things -- MK 2/24/26
+        #scaler_cls = {
+        #    'standardize': StandardScaler,
+        #    'minmax': MinMaxScaler,
+        #    'max': MaxAbsScaler
+        #}.get(normalize_opt.lower())
+
+        #if scaler_cls is None:
+        #    if normalize_opt == 'none':
+        #        #print('--- No normalization ---')
+        #        return self.use_raw_cont_cols(df, suffix='_raw')
+        #    raise ValueError(f"Unknown normalization option: {normalize_opt}")
 
         normed_cols = []
         valid_cols = [col for col in self.feature_list if col in df.columns]
@@ -190,12 +205,19 @@ class SeqFeatNormalizer:
             return normed_cols
 
         scaler_key = "_".join(valid_cols)
-        scaler = self.normalizer_dict.get(scaler_key)
+        #scaler = self.normalizer_dict.get(scaler_key) commented MK 2/24/26
 
-        if scaler is None:
-            scaler = scaler_cls()
+        if self.scaler_instance is None:
+            #scaler = scaler_cls()
+            print('Creating new scaler instance')
+            scaler = StandardScaler()
             scaler.fit(df[valid_cols])
-            self.normalizer_dict[scaler_key] = scaler
+        else : 
+            with open(self.scaler_instance,'rb') as f : 
+                print('Loading scaler instance from {}'.format(self.scaler_instance))
+                scaler=pickle.load(f)
+
+        self.normalizer_dict[scaler_key] = scaler
 
         norm_values = scaler.transform(df[valid_cols])
         for i, col in enumerate(valid_cols):

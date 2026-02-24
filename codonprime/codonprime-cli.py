@@ -340,7 +340,10 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
 
     #NOTE this is going to just use the first run_id
 
-    codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
+    codonprime_model = CodonPrimeModel(device=get_device(True, 0),
+                            wsize=40,
+                            scaler_instance=os.path.join(model_root_dir,'ss_{}.pickle'.format(run_ids[0])),
+                        )
     codonprime_model.build_retrieve_models(os.path.join(model_root_dir,'run_{}'.format(run_ids[0])))
     locallogger.debug('built model instance')
     while True : 
@@ -388,7 +391,7 @@ def triage_scores_st(rawdf,datapath) :
     with open(os.path.join(datapath,'triage_model.pickle'),'rb') as f : 
         scaler,est=pickle.load(f)
 
-    ft=scaler.fit_transform(rawdf[_triage_feature_columns])
+    ft=scaler.fit_transform(rawdf[_triage_feature_columns].copy())
     predvals=est.predict(ft)
 
     return predvals
@@ -399,7 +402,7 @@ def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) :
 
 
     frame=frame.sort_values('pred_AAedit',ascending=False).reset_index(drop=True)
-    picked_ids_by_aar={ aar : set() for aar in pred_df.AA_reference.unique() }
+    picked_ids_by_aar={ aar : set() for aar in frame.AA_reference.unique() }
     dones=set()
     picked_ext3s=list()
 
@@ -407,7 +410,6 @@ def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) :
 
 
     if n_summarize > 0 : 
-        #for r in pred_df.itertuples() :
         wbar=tqdm(total=completion,desc='Creating summary frame...',bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}')
         for e,r in enumerate(frame.itertuples()) :
 

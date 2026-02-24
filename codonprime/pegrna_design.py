@@ -644,11 +644,13 @@ def model_predicting(peg_df, run_ids, model_root_dir):
     peg_df = peg_df.copy()
     peg_df["seq_id"] = ["seq_" + str(i) for i in range(len(peg_df))]
 
-    codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40)
-    dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
 
     pred_dfs = []
     for run_idx in run_ids:
+        codonprime_model = CodonPrimeModel(device=get_device(True, 0), wsize=40,
+                                scaler_instance=os.path.join(model_root_dir,'ss_{}.pickle'.format(run_idx)),
+                                )
+        dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
         model_dir = os.path.join(model_root_dir, f"run_{run_idx}")
         pred_df = codonprime_model.predict_from_dloader(dloader, model_dir, y_ref=['AAedit'])
         pred_df["run_num"] = run_idx

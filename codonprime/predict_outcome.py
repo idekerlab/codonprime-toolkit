@@ -57,6 +57,7 @@ class CodonPrimeModel:
         seqfeat_only=False,
         model_name="CodonPrime",
         seqfeat_extractor=None,     # your setfeat_extractor instance
+        scaler_instance=None,
     ):
         """
         Inference wrapper for CodonPrime (single model, HEK only).
@@ -77,6 +78,9 @@ class CodonPrimeModel:
               - add_gc_features(df)
               - add_tm_features(df)
               - add_spcas9_score(df)
+        scaler_instance : str or None
+            passed to dataset.SeqFeatNormalizer ; 
+            str specifies a pickle file path, None will result in a new scaler instance
         """
         self.device = device
         self.wsize = wsize
@@ -93,6 +97,8 @@ class CodonPrimeModel:
         self.models_dict = None
         self.z_dim = None
         self.options = None
+
+        self.scaler_instance=scaler_instance
 
     # ==========================
     #  CONFIG + WEIGHTS
@@ -253,7 +259,7 @@ class CodonPrimeModel:
         check_na(tdf)
 
         # Normalize your sequence-level features using FIXED seqfeat_xz
-        normalizer = SeqFeatNormalizer(feature_list=self.seqfeat_list)
+        normalizer = SeqFeatNormalizer(feature_list=self.seqfeat_list,scaler_instance=self.scaler_instance)
         norm_colnames = normalizer.normalize_cont_cols(df, suffix="_norm")
 
         return norm_colnames, df, proc_seq_init_df, num_init_cols, proc_seq_mut_df, num_mut_cols
