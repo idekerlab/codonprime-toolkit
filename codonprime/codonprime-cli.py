@@ -668,11 +668,12 @@ if len(contexts) > 0 :
 
             wbar.update()
         wbar.close()
+        dfraw=pd.concat(raws,axis=0).reset_index(drop=True)
         logger.info('    Done.')
 
         logger.info('Feature computation [this may take some time]...')
         bigfeat=pegrna_design.compute_pegRNA_features(
-                        pd.concat(raws,axis=0).reset_index(drop=True),
+                        dfraw,
                         )
 
         bigfeat['pam_disrupted']=bigfeat.RTT_rc.apply(pam_disrupted)
@@ -695,6 +696,14 @@ if len(contexts) > 0 :
             model_root_dir=model_root_dir,
             )
         logger.info('   Done.')
+
+
+    bs_uaarefs=batchsequencedf.AA_reference.unique()
+    p_uaarefs=pred_df.AA_reference.unique()
+
+    if len(bs_uaarefs) != len(p_uaarefs) : 
+        logger.warning("The following amino-acid variants have no pegRNA candidates, likely due to a lack of available PAM sites:\n{}".format(
+                        ' '.join(np.setdiff1d(bs_uaarefs,p_uaarefs))))
 
     pred_df['seq_id']=pred_df.AA_reference+'.'+pred_df.groupby('AA_reference').pred_AAedit.rank(
                             method='first',ascending=False).astype(int).astype(str)
