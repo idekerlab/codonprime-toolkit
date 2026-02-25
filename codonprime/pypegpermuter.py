@@ -742,6 +742,8 @@ def _maf_prep(maf,use_xscript_for_reference=False) :
                 [ r.Transcript_ID + ' ('+r.Hugo_Symbol+') ' +r.HGVSp for r in bad_xscript_frame.itertuples() ])))
         else : 
             logger.warning("""Found {} unmappable AA variants.\n Omitting.\n""".format(nbads))
+        logger.warning("""A common source of the issue is using Ensembl protein accessions with a (default) NCBI database,
+                          since Ensembl tends to be more permissive in nominating transcripts.""")
 
     df=df[ ~df.identifier.isnull() & df.identifier.ne('ERR') ].copy()
 
@@ -847,8 +849,7 @@ def get_metatabular_local(table,table_type='house',blastdb_path=None,use_xscript
     unique_input_aa_refs=set(df.reference.unique())
     unique_context_aa_refs={ c['AA_reference'] for c in contexts }
     if unique_input_aa_refs != unique_context_aa_refs :
-        logger.warning("""The following AA mutations were lost during NT context generation,
-                          probably due to a lack of available PAM sites : {}""".format(
+        logger.warning("""The following AA mutations were lost during NT context generation:\n{}""".format(
                         ', '.join(sorted(list(unique_input_aa_refs - unique_context_aa_refs)))))
 
     logger.info('    Generated {} contexts for {} variants.'.format(
@@ -1228,8 +1229,8 @@ class HybridSequence(object) :
 
         thisntstart=self.ntindices.min()
 
-        new_ntseq_pre           =self.ntseq[:variant.nt_start-thisntstart]
-        new_ntseq_post          =self.ntseq[variant.nt_start+len(variant.endo_nt)-thisntstart:]
+        new_ntseq_pre           =str(self.ntseq[:variant.nt_start-thisntstart])
+        new_ntseq_post          =str(self.ntseq[variant.nt_start+len(variant.endo_nt)-thisntstart:])
         new_ntseq               =new_ntseq_pre+variant.dest_nt+new_ntseq_post
         egreater                =self.exons > variant.nt_start
         new_exons               =np.array(self.exons)
@@ -1386,7 +1387,7 @@ class HybridSequence(object) :
                 thisaa=alt_hs.aaseq[thisaai-1]
                 thisframe=frame[ctxti]
                 if alt_hs.strand == '+' : 
-                    valid_nts={ c[ thisframe] for c in codon_chart[thisaa] }
+                    valid_nts={ c[thisframe] for c in codon_chart[thisaa] }
                 elif alt_hs.strand == '-'  : 
                     valid_nts={ qrc(c[thisframe]) for c in codon_chart[thisaa] }
                 sublist.append(valid_nts)
@@ -1436,13 +1437,20 @@ class HybridSequence(object) :
             whole_seq=alt_hs.ntseq[:context_min]+context_ins+alt_hs.ntseq[context_max+1:]
             variant_guts=whole_seq[permuted_variant_bound_min:permuted_variant_bound_max+1]
 
-            outvariants.append(Variant(
+            candidate=Variant(
                             name=variant.name+'p'+pam_strand+str(pam)+'v'+str(n_exported_variants),
                             acc=variant.acc,
                             nt_start=alt_hs.ntindices[permuted_variant_bound_min],
                             endo_nt=endo_guts,
                             dest_nt=variant_guts
-                            ))
+                            )
+
+            if alt_hs.apply_variant(candidate).aaseq != alt_hs.aaseq :
+                # this surveillance step is necessary because the above screening
+                # isn't properly handling codon combinatorics
+                continue
+
+            outvariants.append(candidate)
             n_exported_variants += 1
 
         return outvariants
@@ -1547,6 +1555,15 @@ def vcf_to_primedesign(hs,variant,min_padding=100) :
             variant.dest_nt,
             ')',
             to_append])
+
+def map_peg_to_wts(sg,extension,wts) : 
+
+    min_padding=30
+    sgstrand='+'
+    # this step is very computationally expensive for large ORFs
+    Where=wts.find(sg[-20:],pam_hint)+20
+    sgshift=-20
+    wherepbs=wts.find(pbs)
 
 
 def map_peg_to_hybridseq(hs,pam,rtt,pbs,padding=40,output_to=sys.stdout,sg_pbs_search_range=50,debug=False) : 
@@ -1733,6 +1750,9 @@ def map_peg_to_hybridseq(hs,pam,rtt,pbs,padding=40,output_to=sys.stdout,sg_pbs_s
 
 
 
+
+
+
 def _map_peg_to_hybridseq(hs,sg,rtt,pbs,min_padding=30,output_to=sys.stdout,sg_pbs_search_range=50,pam_hint=0) : 
 
     min_padding=30
@@ -1806,7 +1826,6 @@ def _map_peg_to_hybridseq(hs,sg,rtt,pbs,min_padding=30,output_to=sys.stdout,sg_p
             fs += '!' ;
             looks_good=False
             continue
-        # RESUME-- CXCR4 is throwing something here
         if x > Where - 3 and c.upper()!=bottomstrand[x].upper() :
             fs += '|' ;
             continue
