@@ -497,41 +497,46 @@ def _permuted_variant_gen(hs,variant_generator) :
 
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
-    if type(hs) == str : 
-        realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'))
-    else :
-        realhs=hs
+    try : 
+        if type(hs) == str : 
+            realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'))
+        else :
+            realhs=hs
 
-    if base_reference is None : 
-        base_reference='_'.join([realhs.name,str(res_number),dest_aa])
+        if base_reference is None : 
+            base_reference='_'.join([realhs.name,str(res_number),dest_aa])
 
-    vs=realhs.gen_vcs_by_aa(int(res_number),str(dest_aa)) # now a generator
-    from itertools import chain
-    from functools import partial
-    #permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ]
-    logging.info('Set up permutation generator')
-    v2s=chain.from_iterable(_permuted_variant_gen(realhs,vs))
-    logging.info('Set up permutation generator')
-    v3s=_unique_variants(filter(_variant_is_sane,filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s))))
+        vs=filter(_variant_is_sane,realhs.gen_vcs_by_aa(int(res_number),str(dest_aa))) # now a generator
+        from itertools import chain
+        from functools import partial
+        #permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ])
+        logging.info('Set up permutation generator')
+        v2s=chain.from_iterable(_permuted_variant_gen(realhs,vs))
+        logging.info('Set up permutation generator')
+        v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
 
-    outlist=list()
-    for e,v in enumerate(v3s) : 
-        is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
-        ctxt=v.to_context(realhs)
-        suf=''
-        for flip in (False,True) : 
-            if flip : 
-                ctxt=_context_rc(ctxt)
-                suf='r'
-            if not _context_has_sense_pam(ctxt) : continue
-            outlist.append((
-                 {
-                  'editseq' : ctxt ,
-                  'design_type' : 'Flex' if is_flex(v) else 'Strict',
-                  'AA_reference' : base_reference ,
-                  'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
-                  } | v.to_dict()
-            ))
+        outlist=list()
+        for e,v in enumerate(v3s) : 
+            is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
+            ctxt=v.to_context(realhs)
+            suf=''
+            for flip in (False,True) : 
+                if flip : 
+                    ctxt=_context_rc(ctxt)
+                    suf='r'
+                if not _context_has_sense_pam(ctxt) : continue
+                outlist.append((
+                     {
+                      'editseq' : ctxt ,
+                      'design_type' : 'Flex' if is_flex(v) else 'Strict',
+                      'AA_reference' : base_reference ,
+                      'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
+                      } | v.to_dict()
+                ))
+    except BaseException as e : 
+        print('\nException in {}: {} -> {}\n'.format(realhs.name,str(res_number),dest_aa))
+        sys.stdout.flush()
+        raise e
 
     return outlist
 
@@ -812,18 +817,23 @@ def _tabular_prep(table) :
 def _starccg(ccg_args) : 
     return core_context_generation(*ccg_args)
 
-def _contexts_from_dataframe(frame) : 
+def _contexts_from_dataframe(frame,num_proc=None) : 
     jobs=[ (r.site,r.installed,r.identifier,r['reference'],r.nt_original,r.nt_installed) for x,r in frame.iterrows()]
-    procs=len(os.sched_getaffinity(0))
-    #procs=4
-    with mp.Pool(processes=procs) as p : 
-        contexts=[ x for x in tqdm(p.imap_unordered(_starccg,jobs),total=len(jobs),bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}') ]
+    if num_proc is None : 
+        num_proc=len(os.sched_getaffinity(0))
+
+    if num_proc == 1 :
+        contexts=[ core_context_generation(*j) for j in tqdm(jobs,total=len(jobs),bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}') ]
+    else : 
+        with mp.Pool(processes=num_proc) as p : 
+            contexts=[ x for x in tqdm(p.imap_unordered(_starccg,jobs),total=len(jobs),bar_format='{l_bar}{bar}| [{elapsed}<{remaining}] {postfix}') ]
+
     from functools import reduce
     contexts=reduce(list.__add__,contexts)
 
     return contexts
 
-def get_metatabular_local(table,table_type='house',blastdb_path=None,use_xscript_for_reference=False) : 
+def get_metatabular_local(table,table_type='house',blastdb_path=None,use_xscript_for_reference=False,num_proc=None) : 
     if blastdb_path is None : blastdb_path = BLASTDB_PATH
 
     match table_type.lower() : 
@@ -843,7 +853,7 @@ def get_metatabular_local(table,table_type='house',blastdb_path=None,use_xscript
             logger.warning('Exons could not be located for {} (accession {}). Omitting.'.format(rn,ui))
 
     logger.info('    Generating contexts...')
-    contexts=_contexts_from_dataframe(df)
+    contexts=_contexts_from_dataframe(df,num_proc=num_proc)
     logger.info('    Done.')
 
     unique_input_aa_refs=set(df.reference.unique())
@@ -1136,6 +1146,11 @@ class HybridSequence(object) :
         ntis_at_site=self.ntindices[array_indices_at_site]
         nts_at_mut_pos=self.ntarray[array_indices_at_site]
 
+        if dest_mut not in codon_chart : 
+            logger.warning("""{} {} -> {} has an invalid destination mutation,
+                             which indicates difficulty parsing some mutation specification.""".format(
+                        self.name,mut_pos,dest_mut))
+            return 
         exocodons=codon_chart[dest_mut]
 
         if self.strand == '-' : 
@@ -1312,6 +1327,10 @@ class HybridSequence(object) :
 
         # align the two sequences
         ga=_aligner.align(variant.endo_nt,variant.dest_nt) ;
+
+        #TODO : this probably could be simplified working directly from the biopython aligner,
+        # what is ultimately needed the locations of the intended mismatches
+        # plus swalign maybe causing some segfault-like-error
 
         # convert cigar string describing indels
         # to mask of dest seq (describing insertions only)

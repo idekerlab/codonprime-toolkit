@@ -464,6 +464,11 @@ if __name__ == '__main__' :
         ns.get('clinvar') is not None, ]) : 
         raise FileNotFoundError("{} is not a valid BLAST database prefix.".format(ns['blastdb']))
 
+    logger.debug('{:0>2d} processes'.format(num_proc_arg))
+    if num_proc_arg > 1 : 
+        import multiprocessing as mp
+        mp.set_start_method('spawn',force=True)
+
     match ns.get('cmd') : 
         case 'direct' | 'd' :
             site=ns.get('site')
@@ -513,14 +518,14 @@ if __name__ == '__main__' :
             maf_fp=ns.get('maf_file_name')
             maf_use_xscript_for_reference=ns.get('use_xscript_for_reference',False)
             intable=pd.read_csv(maf_fp,sep='\t',comment='#')
-            contexts=ppp.get_metatabular_local(intable,table_type='maf',blastdb_path=ns['blastdb'],use_xscript_for_reference=maf_use_xscript_for_reference)
+            contexts=ppp.get_metatabular_local(intable,table_type='maf',blastdb_path=ns['blastdb'],use_xscript_for_reference=maf_use_xscript_for_reference,num_proc=num_proc_arg)
             logger.info('    Done.')
 
         case 'tabular' | 't' :
             logger.info('Identifiying nucleotide contexts (this may take some time)...')
             tabular_fp=ns.get('table_file_name')
             intable=pd.read_csv(tabular_fp,sep='\t').rename(columns=str.lower)
-            contexts=ppp.get_metatabular_local(intable,table_type='house',blastdb_path=ns['blastdb'])
+            contexts=ppp.get_metatabular_local(intable,table_type='house',blastdb_path=ns['blastdb'],num_proc=num_proc_arg)
             logger.info('    Done.')
         case 'imports'  :
             pass
@@ -537,10 +542,6 @@ if __name__ == '__main__' :
     run_ids=[0,]
     model_root_dir=ns.get('model_root_dir')
 
-    logger.debug('{:0>2d} processes'.format(num_proc_arg))
-    if num_proc_arg > 1 : 
-        import multiprocessing as mp
-        mp.set_start_method('spawn',force=True)
 
     triage_level=-1*ns.get('pre_triage_level',7)
 
