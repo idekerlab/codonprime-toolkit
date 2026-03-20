@@ -548,6 +548,11 @@ if __name__ == '__main__' :
 if len(contexts) > 0 : 
 
     batchsequencedf=pd.DataFrame(data=contexts)
+
+    if logger.level <= logging.DEBUG : 
+        logger.debug('Writing context info to {}/batchsequencedf.csv.gz for debug.'.format(out_dir))
+        batchsequencedf.to_csv(os.path.join(out_dir,'batchsequencedf.csv.gz'),compression='gzip',index=False)
+
     ncontexts=batchsequencedf.shape[0]
 
     from codonprime import pegrna_design
