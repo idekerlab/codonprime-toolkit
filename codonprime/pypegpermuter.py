@@ -500,6 +500,9 @@ def _permuted_variant_gen(hs,variant_generator) :
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
     try : 
+
+        starttime=time.time()
+
         if type(hs) == str : 
             realhs=HybridSequence(**load_hs('/tmp/'+hs+'.pickle'))
         else :
@@ -547,6 +550,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                     raise ValueError('fishiness with strandedness')
 
                 if not _context_has_sense_pam(ctxt) : continue
+                time_context_passed=time.time()
                 outlist.append((
                      {
                       'editseq' : ctxt ,
@@ -554,6 +558,9 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                       'AA_reference' : base_reference ,
                       'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
                       'sequence_is_sense' : sequence_is_sense, 
+                     #'time_var_parsing_begun' : time.strftime('%Y-%m-%d %H:%m:%s',time.localtime(starttime)) ,
+                     #'time_context_passed' : time.strftime('%Y-%m-%d %H:%m:%s',time.localtime(time_context_passed)) ,
+                     #'dtime_from_parsing' : time_context_passed-starttime ,
                       } | v.to_dict()
                 ))
     except BaseException as e : 
