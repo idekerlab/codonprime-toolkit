@@ -46,6 +46,7 @@ requirements = ['requests',
                 'scikit-learn',
                 'matplotlib',
                 'Levenshtein',
+                'spliceai'
 ]
 
 setup_requirements = [ ] # not used

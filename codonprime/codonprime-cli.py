@@ -176,6 +176,21 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                     are almost certainly going to be offset by the increased number of
                     predicted efficiencies.""") 
 
+    sp.add_argument('--run_spliceai',action='store_true',default=False,
+                    help="""Run spliceAI (Jaganathan et al., Cell 2019) on pegRNA designs.
+                    Two additional columns will be added to the output tables: 
+                    
+                    spliceai_deltascore
+                    : maximum delta score (see ref.) for this pegRNA.
+                    The spliceAI authors suggest scores ≥0.5 as "high-confidence", but their
+                    own data suggests that even such scores often correspond to low penetrance and
+                    validation rates; the cutoff used in Zhao et al is 0.8.
+
+                    splice_summary
+                    : The nature of the splice site change (donor/acceptor, gain/loss) associated
+                    with the maximum deltascore.
+                    """)
+
 
     adv=sp.add_argument_group(title='ADVANCED',
                               description="""These arguments change parameters that are
@@ -545,10 +560,39 @@ if __name__ == '__main__' :
 
     triage_level=-1*ns.get('pre_triage_level',7)
 
+def splice_disp_from_row(row) : 
+    from codonprime import design_extras
+    return design_extras.assess_splice_disruption(row.editseq,row.sequence_is_sense)
+
 if len(contexts) > 0 : 
 
     batchsequencedf=pd.DataFrame(data=contexts)
     ncontexts=batchsequencedf.shape[0]
+
+    if ns.get('run_spliceai') : 
+        logger.info('Running SpliceAI on proposed contexts...')
+        if num_proc_arg > 1 : 
+            with mp.Pool(processes=num_proc_arg//2) as p : 
+                souts=[ x for x in tqdm(
+                                    p.imap(
+                                        splice_disp_from_row,
+                                        map(lambda t : t[1],batchsequencedf.iterrows())
+                                        ),
+                                    total=ncontexts)
+                       ]
+        else : 
+            souts=[ splice_disp_from_row(r) for r in 
+                   tqdm(
+                       batchsequencedf.itertuples(),
+                       total=ncontexts,
+                       )
+                   ]
+
+        splicedf=pd.DataFrame(
+                    souts,
+                    columns=['spliceai_deltascore','splice_summary']
+                    )
+        splicedf['Input_Sequence']=batchsequencedf.editseq.values
 
     from codonprime import pegrna_design
     chunksize=int(ns.get('chunksize',10))
@@ -565,8 +609,6 @@ if len(contexts) > 0 :
         logger.debug('started queues')
 
         logger.debug('Inferred {:0>4d} chunks from {:0>7d} contexts and chunksize of {:0>4d}'.format(nchunx,ncontexts,chunksize))
-        #RESUME -- you need to use this number to check whether you should be
-        #joining the process queues or not.
 
         mih=mp.Process(target=model_input_handler,args=(batchsequencedf,fQ,chunksize,nicking,logger.level),name='input_handler')
         mih.start()
@@ -709,7 +751,19 @@ if len(contexts) > 0 :
     pred_df['seq_id']=pred_df.AA_reference+'.'+pred_df.groupby('AA_reference').pred_AAedit.rank(
                             method='first',ascending=False).astype(int).astype(str)
 
+    if ns.get('run_spliceai') : 
+        pred_df=pred_df.merge(splicedf,
+                              on='Input_Sequence',
+                              how='left'
+                              )
+
+
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv.gz"), index=False,compression=dict(method='gzip'))
+    #FIXME remove
+    bigfeat.to_csv(os.path.join(out_dir, "bigdf.csv.gz"), index=False,compression=dict(method='gzip'))
+    logger.debug('Wrote prediction table with {} entries.'.format(pred_df.shape[0]))
+
+
     n_summary=ns.get('n_summary')
     if n_summary >= 0 : 
         summary_df=summarize(pred_df,n_summary,min_acceptable_ext3_distance=2)

@@ -492,6 +492,8 @@ def _permuted_variant_gen(hs,variant_generator) :
     for v in variant_generator : 
         yield(iter([v]))
         pams=hs.pams_for_variant(v,max_dist=SUB_WIN_LIMIT+5)
+        #if logger.level >= logging.DEBUG : 
+            #logger.debug('    pams {} : {}'.format(v,len(pams)))
         for p in pams : 
             yield hs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT)
 
@@ -507,13 +509,21 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
             base_reference='_'.join([realhs.name,str(res_number),dest_aa])
 
         vs=filter(_variant_is_sane,realhs.gen_vcs_by_aa(int(res_number),str(dest_aa))) # now a generator
+        if logger.level >= logging.DEBUG : 
+            vs=list(vs)
+            logger.debug('    vs : {}'.format(len(vs)))
         from itertools import chain
         from functools import partial
         #permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ])
-        logging.info('Set up permutation generator')
+        logger.info('Set up permutation generator')
         v2s=chain.from_iterable(_permuted_variant_gen(realhs,vs))
-        logging.info('Set up permutation generator')
+        if logger.level >= logging.DEBUG : 
+            v2s=list(v2s)
+            logger.debug('    v2s : {}'.format(len(v2s)))
         v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
+        if logger.level >= logging.DEBUG : 
+            v3s=list(v3s)
+            logger.debug('    v3s : {}'.format(len(v3s)))
 
         outlist=list()
         for e,v in enumerate(v3s) : 
@@ -524,6 +534,18 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                 if flip : 
                     ctxt=_context_rc(ctxt)
                     suf='r'
+
+                if hs.strand == '+' and not flip : 
+                    sequence_is_sense=True
+                elif hs.strand == '-' and not flip : 
+                    sequence_is_sense=False
+                elif hs.strand == '-' and flip : 
+                    sequence_is_sense=True
+                elif hs.strand == '+' and not flip : 
+                    sequence_is_sense=False
+                else : 
+                    raise ValueError('fishiness with strandedness')
+
                 if not _context_has_sense_pam(ctxt) : continue
                 outlist.append((
                      {
@@ -531,6 +553,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                       'design_type' : 'Flex' if is_flex(v) else 'Strict',
                       'AA_reference' : base_reference ,
                       'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
+                      'sequence_is_sense' : sequence_is_sense, 
                       } | v.to_dict()
                 ))
     except BaseException as e : 
@@ -1424,10 +1447,11 @@ class HybridSequence(object) :
                 #    len(sublist),'was generated. No variants will be returned for this PAM.')
                 #print('WARNING: overlong sub window for',variant.name,file=sys.stderr)
                 return list()
-            rpbase={ 
-                tuple([ np.random.choice(list(rp)+[base_dest_nta[x]]*(len(sublist)*len(rp))) for x,rp in enumerate(sublist) ])
-                for x in range(200) }
-            raw_permutations=np.array([ np.array(rp) for rp in rpbase ])
+            ##FIXME
+            #rpbase={ 
+            #    tuple([ np.random.choice(list(rp)+[base_dest_nta[x]]*(len(sublist)*len(rp))) for x,rp in enumerate(sublist) ])
+            #raw_permutations=np.array([ np.array(rp) for rp in rpbase ])
+            raw_permutations=np.array([list(''.join(p)) for p in product(*sublist)])
         else : 
             raw_permutations=np.array([list(''.join(p)) for p in product(*sublist)])
 
@@ -1471,6 +1495,9 @@ class HybridSequence(object) :
 
             outvariants.append(candidate)
             n_exported_variants += 1
+
+        if n_exported_variants >= 5e4 : 
+            logger.warning('Permuting {} generated {}.'.format(variant,n_exported_variants))
 
         return outvariants
 
