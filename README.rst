@@ -282,6 +282,47 @@ Common options
                     is almost certainly going to be offset by the
                     increased number of predicted efficiencies.
 
+
+--run_spliceai
+                    Run spliceAI (Jaganathan et al., Cell 2019) on pegRNA designs.
+                    Two additional columns will be added to the output tables: 
+                    
+                    spliceai_deltascore
+                    : maximum delta score (see ref.) for this pegRNA.
+                    The spliceAI authors suggest scores ≥0.5 as "high-confidence", but their
+                    own data suggests that even such scores often correspond to low penetrance and
+                    validation rates; the cutoff used in Zhao et al is 0.8.
+
+                    splice_summary
+                    : The nature of the splice site change (donor/acceptor, gain/loss) associated
+                    with the maximum deltascore.
+
+--check_offtargets
+                    Run DeepPrime-Off (Yu et al., Cell 2023) on pegRNA designs.
+                    DeepPrime-Off requires cas-offtarget (redistributed with this github repo)
+                    and cas-offtarget inturn requires an OpenCL-enabled device. This *should*
+                    encompass most Linux setups with a graphics card, but one notable
+                    exception is the Windows Subsystem for Linux (WSL). You should not
+                    expect this option to work without OpenCL bindings.
+
+                    The following columns will be added to the full-length output table, 
+                    with values referring to the single most likely off-target site:
+
+                    DPO: Location
+                    : chromosome containing site
+
+                    DPO: Position
+                    : chromosomal coordinates of site
+
+                    DPO: Strand
+                    : strand (+/-)
+
+                    DPO: MM_num
+                    : number of mismatches at off-target site
+
+                    Additionally, this will create the file `offtarget_predictions_full.csv.gz`
+                    in your chosen output directory.
+
 Advanced
 ~~~~~~~~
 

@@ -518,7 +518,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
         from itertools import chain
         from functools import partial
         #permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ])
-        logger.info('Set up permutation generator')
+        #logger.info('Set up permutation generator')
         v2s=chain.from_iterable(_permuted_variant_gen(realhs,vs))
         if logger.level >= logging.DEBUG : 
             v2s=list(v2s)
@@ -538,13 +538,13 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                     ctxt=_context_rc(ctxt)
                     suf='r'
 
-                if hs.strand == '+' and not flip : 
+                if realhs.strand == '+' and not flip : 
                     sequence_is_sense=True
-                elif hs.strand == '-' and not flip : 
+                elif realhs.strand == '-' and not flip : 
                     sequence_is_sense=False
-                elif hs.strand == '-' and flip : 
+                elif realhs.strand == '-' and flip : 
                     sequence_is_sense=True
-                elif hs.strand == '+' and not flip : 
+                elif realhs.strand == '+' and flip : 
                     sequence_is_sense=False
                 else : 
                     raise ValueError('fishiness with strandedness')
@@ -848,6 +848,11 @@ def _starccg(ccg_args) :
     return core_context_generation(*ccg_args)
 
 def _contexts_from_dataframe(frame,num_proc=None) : 
+    frame=frame.sort_values('site',ascending=False)
+    # this is a crude way of front-loading the longest sequences
+    # so that the progress bar is not waiting an extremely long time
+    # for a final very long sequence.
+
     jobs=[ (r.site,r.installed,r.identifier,r['reference'],r.nt_original,r.nt_installed) for x,r in frame.iterrows()]
     if num_proc is None : 
         num_proc=len(os.sched_getaffinity(0))

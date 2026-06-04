@@ -191,6 +191,37 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                     with the maximum deltascore.
                     """)
 
+    sp.add_argument('--check_offtargets',action='store_true',default=False,
+                    help="""Run DeepPrime-Off (Yu et al., Cell 2023) on pegRNA designs.
+                    DeepPrime-Off requires cas-offtarget (redistributed with this github repo)
+                    and cas-offtarget inturn requires an OpenCL-enabled device. This *should*
+                    encompass most Linux setups with a graphics card, but one notable
+                    exception is the Windows Subsystem for Linux (WSL). You should not
+                    expect this option to work without OpenCL bindings.
+
+                    The following columns will be added to the full-length output table, 
+                    with values referring to the single most likely off-target site:
+
+                    DPO: Location
+                    : chromosome containing site
+
+                    DPO: Position
+                    : chromosomal coordinates of site
+
+                    DPO: Strand
+                    : strand (+/-)
+
+                    DPO: MM_num
+                    : number of mismatches at off-target site
+
+                    Additionally, this will create the file `offtarget_predictions_full.csv.gz`
+                    in your chosen output directory.
+                    """)
+
+
+
+
+
 
     adv=sp.add_argument_group(title='ADVANCED',
                               description="""These arguments change parameters that are
@@ -529,7 +560,7 @@ if __name__ == '__main__' :
             logger.info('    Done.')
 
         case 'maf' | 'm' :
-            logger.info('Identifiying nucleotide contexts (this may take some time)...')
+            logger.info('Identifiying nucleotide contexts [this may take some time]...')
             maf_fp=ns.get('maf_file_name')
             maf_use_xscript_for_reference=ns.get('use_xscript_for_reference',False)
             intable=pd.read_csv(maf_fp,sep='\t',comment='#')
@@ -537,7 +568,7 @@ if __name__ == '__main__' :
             logger.info('    Done.')
 
         case 'tabular' | 't' :
-            logger.info('Identifiying nucleotide contexts (this may take some time)...')
+            logger.info('Identifiying nucleotide contexts [this may take some time]...')
             tabular_fp=ns.get('table_file_name')
             intable=pd.read_csv(tabular_fp,sep='\t').rename(columns=str.lower)
             contexts=ppp.get_metatabular_local(intable,table_type='house',blastdb_path=ns['blastdb'],num_proc=num_proc_arg)
@@ -575,7 +606,7 @@ if len(contexts) > 0 :
     ncontexts=batchsequencedf.shape[0]
 
     if ns.get('run_spliceai') : 
-        logger.info('Running SpliceAI on proposed contexts...')
+        logger.info('Running SpliceAI on proposed contexts [this will take some time]...')
         if num_proc_arg > 1 : 
             with mp.Pool(processes=num_proc_arg//2) as p : 
                 souts=[ x for x in tqdm(
@@ -763,10 +794,35 @@ if len(contexts) > 0 :
                               )
 
 
+
+    if ns.get('check_offtargets') : 
+        logger.info('Searching for predicted off-target editing [this may take some time]...')
+        from codonprime import design_extras
+        offtargets_full=design_extras.find_offtargets(pred_df,
+                                                      os.path.join(ppp.DATA_PATH,'GRCh38_latest_genomic.fna.gz'),
+                                                      ppp.BLASTDB_PATH)
+        #RESUME -- check in the notebook with by reading the output table
+        offtargets_full=offtargets_full.merge(pred_df.assign(**{
+                                                                 'Spacer' : pred_df.sgRNA,
+                                                                 'RT-PBS' : pred_df.Extension,
+                                                                })[['seq_id','Spacer','RT-PBS']],
+                                               how='left',
+                                               )
+        likeliest_offtarget_by_guide=offtargets_full.loc[
+            offtargets_full.groupby('seq_id')['DeepPrime-Off_score']
+                .idxmax()][['seq_id','Location','Position','Strand','MM_num','DeepPrime-Off_score']]
+        likeliest_offtarget_by_guide=likeliest_offtarget_by_guide.rename(
+                    columns=lambda c : 'DPO : {}'.format(c) if c != 'seq_id' else c)
+
+        pred_df=pred_df.merge(likeliest_offtarget_by_guide,on='seq_id',how='left')
+        offtargets_full.to_csv(os.path.join(out_dir,"offtarget_predictions_full.csv.gz"),index=False,compression=dict(method='gzip'))
+        logger.info('    Done.')
+ 
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv.gz"), index=False,compression=dict(method='gzip'))
-    #FIXME remove
-    bigfeat.to_csv(os.path.join(out_dir, "bigdf.csv.gz"), index=False,compression=dict(method='gzip'))
-    logger.debug('Wrote prediction table with {} entries.'.format(pred_df.shape[0]))
+
+
+    #bigfeat.to_csv(os.path.join(out_dir, "bigdf.csv.gz"), index=False,compression=dict(method='gzip'))
+    #logger.debug('Wrote prediction table with {} entries.'.format(pred_df.shape[0]))
 
 
     n_summary=ns.get('n_summary')
