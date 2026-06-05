@@ -1,22 +1,28 @@
 ===========
-CodonPrime
+CodonPrime-toolkit
 ===========
 
-CodonPrime
+CodonPrime-toolkit
 
-|a| |b| |c|
+.. .. |a| |b| |c|
 
-.. |a| image:: https://img.shields.io/pypi/v/codonprime.svg
+.. .. |a| image:: https://img.shields.io/pypi/v/codonprime.svg
         :target: https://pypi.python.org/pypi/codonprime
 
-.. |b| image:: https://app.travis-ci.com/idekerlab/codonprime.svg
+.. .. |b| image:: https://app.travis-ci.com/idekerlab/codonprime.svg
         :target: https://app.travis-ci.com/idekerlab/codonprime
 
-.. |c| image:: https://readthedocs.org/projects/codonprime/badge/?version=latest
+.. .. |c| image:: https://readthedocs.org/projects/codonprime/badge/?version=latest
         :target: https://codonprime.readthedocs.io/en/latest/?badge=latest
         :alt: Documentation Status
 
+License
+-------
 
+The CodonPrime-toolkit code is distributed under the PolyForm-Strict license.
+Model weights for CodonPrime models are distributed under the FAIR license.
+
+Both licenses may be found in `LICENSE.md`
 
 
 .. Codon Prime
