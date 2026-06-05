@@ -36,6 +36,26 @@ sps=ap.add_subparsers(title="subcommands",required=True,dest='cmd',help=None,
                       metavar=None,
                       )
 
+ap_maf=sps.add_parser('maf',aliases=['m'])
+ap_maf.add_argument('maf_file_name',
+                    action='store',
+                    help="""MAF file name for batch mutation input. MAF file format is specified 
+                    at the following URL: https://docs.gdc.cancer.gov/Data/File_Formats/MAF_Format/.
+                    If you are generating only amino-acid variants found in tumors and/or patients, this input
+                    format is almost certainly the most straightforward to use. NB that not all
+                    platforms hosting MAF files use all these columns, and some include their own. The
+                    columns required here are 'Hugo_Symbol','Transcript_ID','Reference_Allele','Tumor_Seq_Allele1','Tumor_Seq_Allele2',
+                    and 'HGVSp', which should be present for almost any genuine MAF output. This command supports the use
+                    of Ensembl transcript identifiers.
+                    """,
+                    )
+
+ap_maf.add_argument('--use_xscript_for_reference',
+                    action='store_true',
+                    help="""When creating short names for amino-acid variant references,
+                    use the Transcript_ID (e.g. NM_1234567) rather than the Hugo_Symbol.
+                    Relevant in cases where non-reference transcript isoforms are used."""
+                    )
 
 ap_direct=sps.add_parser('direct',aliases=['d'])
 ap_direct.add_argument('--identifier','-i',
@@ -71,26 +91,6 @@ ap_direct.add_argument('--nt_installed',
                     in the future, it will print a warning if the arguments are provided but no 'Strict' designs are detected."""
                 )
 
-ap_maf=sps.add_parser('maf',aliases=['m'])
-ap_maf.add_argument('maf_file_name',
-                    action='store',
-                    help="""MAF file name for batch mutation input. MAF file format is specified 
-                    at the following URL: https://docs.gdc.cancer.gov/Data/File_Formats/MAF_Format/.
-                    If you are generating only amino-acid variants found in tumors and/or patients, this input
-                    format is almost certainly the most straightforward to use. NB that not all
-                    platforms hosting MAF files use all these columns, and some include their own. The
-                    columns required here are 'Hugo_Symbol','Transcript_ID','Reference_Allele','Tumor_Seq_Allele1','Tumor_Seq_Allele2',
-                    and 'HGVSp', which should be present for almost any genuine MAF output. This command supports the use
-                    of Ensembl transcript identifiers.
-                    """,
-                    )
-
-ap_maf.add_argument('--use_xscript_for_reference',
-                    action='store_true',
-                    help="""When creating short names for amino-acid variant references,
-                    use the Transcript_ID (e.g. NM_1234567) rather than the Hugo_Symbol.
-                    Relevant in cases where non-reference transcript isoforms are used."""
-                    )
 
 
 ap_tabular=sps.add_parser('tabular',aliases=['t'])

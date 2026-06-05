@@ -2,7 +2,7 @@
 CodonPrime-toolkit
 ===========
 
-CodonPrime-toolkit
+.. CodonPrime-toolkit
 
 .. .. |a| |b| |c|
 
@@ -22,7 +22,7 @@ License
 The CodonPrime-toolkit code is distributed under the PolyForm-Strict license.
 Model weights for CodonPrime models are distributed under the FAIR license.
 
-Both licenses may be found in `LICENSE.md`
+Both licenses may be found in ``LICENSE.md``.
 
 
 .. Codon Prime
@@ -137,6 +137,32 @@ The ``imports`` command is for utility/debugging purposes only.
 
 Most options are common to all commands, and will be covered later.
 
+MAF
+~~~
+
+.. code-block::
+
+    codonprime-cli maf maf_file_name [options]
+
+
+maf_file_name
+    MAF file name for batch mutation input. MAF file format is 
+    specified at the following URL: https://docs.gdc.cancer.gov/Data/File_Formats/MAF_Format/.
+    If you are generating only amino-acid variants found in tumors and/or patients, this 
+    input format is almost certainly the most straightforward to use. NB that not 
+    all platforms hosting MAF files use all these columns, and some include their 
+    own. The columns required here are 'Hugo_Symbol', 'Transcript_ID', 
+    'Reference_Allele', 'Tumor_Seq_Allele1', 'Tumor_Seq_Allele2', and 'HGVSp', 
+    which should be present for almost any genuine MAF output. This command 
+    supports the use of Ensembl transcript identifiers.
+
+This mode has the following unique options: 
+
+ --use_xscript_for_reference
+    When creating short names for amino-acid variant references, 
+    use the Transcript_ID (e.g. NM_1234567) rather than the Hugo_Symbol. Relevant in
+    cases where non-reference transcript isoforms are used.
+
 Direct
 ~~~~~~
 
@@ -173,31 +199,6 @@ This command has the following unique arguments:
                     Procedurally generated if not supplied by this
                     argument.
 
-MAF
-~~~
-
-.. code-block::
-
-    codonprime-cli maf maf_file_name [options]
-
-
-maf_file_name
-    MAF file name for batch mutation input. MAF file format is 
-    specified at the following URL: https://docs.gdc.cancer.gov/Data/File_Formats/MAF_Format/.
-    If you are generating only amino-acid variants found in tumors and/or patients, this 
-    input format is almost certainly the most straightforward to use. NB that not 
-    all platforms hosting MAF files use all these columns, and some include their 
-    own. The columns required here are 'Hugo_Symbol', 'Transcript_ID', 
-    'Reference_Allele', 'Tumor_Seq_Allele1', 'Tumor_Seq_Allele2', and 'HGVSp', 
-    which should be present for almost any genuine MAF output. This command 
-    supports the use of Ensembl transcript identifiers.
-
-This mode has the following unique options: 
-
- --use_xscript_for_reference
-    When creating short names for amino-acid variant references, 
-    use the Transcript_ID (e.g. NM_1234567) rather than the Hugo_Symbol. Relevant in
-    cases where non-reference transcript isoforms are used.
 
 
 Tabular
