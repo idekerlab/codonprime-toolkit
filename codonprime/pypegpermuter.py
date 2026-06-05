@@ -444,7 +444,9 @@ def core_remote_retrieval(identifier,res_number,dest_aa) :
     return guts
 
 
-def _variant_is_sane(v) : 
+#def _variant_is_sane(v) : 
+def _variant_is_sane(t) : 
+    p,v=t
     if v.endo_nt == v.dest_nt : 
         return False
     if len(v.endo_nt) > 40 : 
@@ -482,20 +484,23 @@ def _context_has_sense_pam(ctxt) :
 def _unique_variants(variant_iter): 
 
     seen=set()
-    for v in variant_iter : 
+    #for v in variant_iter : 
+    for p,v in variant_iter : 
         if v._udef() in seen : 
             continue
         seen.add(v._udef())
-        yield v
+        yield (p,v)
 
 def _permuted_variant_gen(hs,variant_generator) : 
-    for v in variant_generator : 
-        yield(iter([v]))
+    for p,v in variant_generator : 
+        yield(iter([(p,v)]))
         pams=hs.pams_for_variant(v,max_dist=SUB_WIN_LIMIT+5)
         #if logger.level >= logging.DEBUG : 
             #logger.debug('    pams {} : {}'.format(v,len(pams)))
         for p in pams : 
-            yield hs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT)
+            #yield hs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT)
+            for permutant in hs.permute(v,*p,sub_win_limit=SUB_WIN_LIMIT): 
+                yield [(p,permutant)]
 
 def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_original="",nt_installed="") : 
 
@@ -512,7 +517,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
             base_reference='_'.join([realhs.name,str(res_number),dest_aa])
 
         vs=filter(_variant_is_sane,realhs.gen_vcs_by_aa(int(res_number),str(dest_aa))) # now a generator
-        if logger.level >= logging.DEBUG : 
+        if logger.level <= logging.DEBUG : 
             vs=list(vs)
             logger.debug('    vs : {}'.format(len(vs)))
         from itertools import chain
@@ -520,16 +525,20 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
         #permute_args=zip(vs,map(partial(realhs.pams_for_variant,max_dist=SUB_WIN_LIMIT+5),vs)) # each item is a (variant,[ (pam site idx, strand),... ])
         #logger.info('Set up permutation generator')
         v2s=chain.from_iterable(_permuted_variant_gen(realhs,vs))
-        if logger.level >= logging.DEBUG : 
+        if logger.level <= logging.DEBUG : 
             v2s=list(v2s)
             logger.debug('    v2s : {}'.format(len(v2s)))
-        v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
-        if logger.level >= logging.DEBUG : 
+        #v3s=_unique_variants(filter(lambda v : v.endo_nt != v.dest_nt,map(fix_vc,v2s)))
+        v3s=_unique_variants(filter(lambda t : t[1].endo_nt != t[1].dest_nt,map(fix_vc,v2s)))
+
+        if logger.level <= logging.DEBUG : 
             v3s=list(v3s)
             logger.debug('    v3s : {}'.format(len(v3s)))
 
         outlist=list()
-        for e,v in enumerate(v3s) : 
+        #for e,v in enumerate(v3s) : 
+        for e,t in enumerate(v3s) : 
+            pam,v=t
             is_flex=lambda v : (v.endo_nt != nt_original) or (v.dest_nt != nt_installed)
             ctxt=v.to_context(realhs)
             suf=''
@@ -551,6 +560,18 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
 
                 if not _context_has_sense_pam(ctxt) : continue
                 time_context_passed=time.time()
+
+                if pam[1] == '-' : 
+                    intended_spacer=qrc(realhs.ntseq[ pam[0]+1 : pam[0]+21 ])
+                elif pam[1] == '+' : 
+                    intended_spacer=qrc(realhs.ntseq[pam[0]-20:pam[0]])
+                elif pam[1] == 'NA' : 
+                    intended_spacer=''
+                else : 
+                    raise ValueError('Cannot interpret PAM {}'.format(pam))
+
+
+
                 outlist.append((
                      {
                       'editseq' : ctxt ,
@@ -558,6 +579,7 @@ def core_context_generation(res_number,dest_aa,hs,base_reference=None,nt_origina
                       'AA_reference' : base_reference ,
                       'sequence_name' : base_reference+'_'+'{:0>3}'.format(e)+suf ,
                       'sequence_is_sense' : sequence_is_sense, 
+                      'intended_spacer' : intended_spacer
                      #'time_var_parsing_begun' : time.strftime('%Y-%m-%d %H:%m:%s',time.localtime(starttime)) ,
                      #'time_context_passed' : time.strftime('%Y-%m-%d %H:%m:%s',time.localtime(time_context_passed)) ,
                      #'dtime_from_parsing' : time_context_passed-starttime ,
@@ -1219,12 +1241,12 @@ class HybridSequence(object) :
 
             if self.debug: print(self.name,':',mut_pos,dest_mut,'copied variant sequence and altered') ; sys.stdout.flush()
 
-            yield Variant(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
+            yield ((-1,'NA'), Variant(name='_'.join([self.name,str(mut_pos),dest_mut,str(i)]),
                     acc=self.acc,
                     nt_start=ntis_at_site.min(),
                     endo_nt=''.join(self.ntseq[ntspan]),
                     dest_nt=''.join(newnta[ntspan]),
-            )
+            ))
             #if self.debug: print(self.name,':',mut_pos,dest_mut,'created variant') ; sys.stdout.flush()
                         
     def simple_gen_vcs_by_aa(self,mut_pos,dest_mut,window_radius=99) : 
@@ -1309,6 +1331,15 @@ class HybridSequence(object) :
             if x >= len(variant.dest_nt) or variant.endo_nt[x] != variant.dest_nt[x] : 
                 break
 
+       #pams_sense_at=self.ntindices[self.PAMs_sense]
+       #pams_sense=np.array(self.PAMs_sense)[ (pams_sense_at - 3 <= variant.nt_start+offset) &\
+       #        (np.abs(variant.nt_start+offset - pams_sense_at) < max_dist) ]
+       #pams_antisense_at=self.ntindices[self.PAMs_antisense]
+       #pams_antisense=np.array(self.PAMs_antisense)[ (pams_antisense_at + 3 >= variant.nt_start+offset) &\
+       #        (np.abs(variant.nt_start+offset - pams_antisense_at) < max_dist) ]
+
+       #outpams=[ (ps,'+') for ps in pams_sense ]+[ (pa,'-') for pa in pams_antisense ]
+
         for pam in self.PAMs_sense : 
             pamat=self.ntindices[pam]
             if ( pamat - 3 <= variant.nt_start+offset) and np.abs(variant.nt_start+offset - pamat) < max_dist : 
@@ -1318,6 +1349,11 @@ class HybridSequence(object) :
             pamat=self.ntindices[pam]
             if ( pamat + 3 >= variant.nt_start+offset) and np.abs(variant.nt_start+offset - pamat) < max_dist : 
                 outpams.append((pam,'-'))
+
+       #print(variant,len(outpams))
+       #print('    ',end='')
+       #print(*outpams,sep='\n    ')
+
         return outpams
 
     def pam_for_spacer(self,spacer: str,multiple=False) :
@@ -1568,7 +1604,9 @@ def clean_duplicate_vcs(vc_container) :
     vcd={ _vc_minimal(vc) : vc for vc in reversed(list(vc_container)) }
     return sorted(list(vcd.values()))
 
-def fix_vc(variant) : 
+#def fix_vc(variant) : 
+def fix_vc(argtup) : 
+    pam,variant=argtup
     same_at_start=0
     same_at_end=0
     for x,v in enumerate(variant.endo_nt) :
@@ -1583,11 +1621,12 @@ def fix_vc(variant) :
         else : 
             break; 
 
-    return Variant(variant.name,
+    return (pam,Variant(variant.name,
                   variant.acc,
                   variant.nt_start+same_at_start,
                   variant.endo_nt[same_at_start:len(variant.endo_nt)-same_at_end],
                   variant.dest_nt[same_at_start:len(variant.dest_nt)-same_at_end])
+            )
                   
 
 sr=lambda x: ''.join(list(reversed(x)))

@@ -145,15 +145,14 @@ reference_kwargs=dict(action='store',
                 type=str,
                 required=False,
                 help="AA mutation name, intended to be human-readable. Procedurally generated if not supplied by this argument.")
-nicking_kwargs=dict(action='store_true',
-                help="""Additionally, design nicking guides for edit (PE3)
-                with DeepSpCas9 prediction.""")
 
 for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] : 
     sp.add_argument('--blastdb',**blastdb_argument_kwargs)
     sp.add_argument('--output',**output_kwargs)
     sp.add_argument('--reference',**reference_kwargs)
-    sp.add_argument("--nicking",**nicking_kwargs)
+                    
+
+
     sp.add_argument("--processes",'--proc',
                     type=int,
                     help="""Number of simultaneous processes to run. Default value is machine core count -1."""
@@ -230,6 +229,18 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                               alternative models for pegRNA efficiency prediction."""
                               )
 
+    adv.add_argument("--relax_flexout_restrictions",action='store_true',
+                    help="""FlexOUT pegRNAs are designed to permute
+                    positions 1, 2, 3, 5, and 6 of the RTT. In cases where
+                    FlexOFF nucleotide sequences are designed with respect
+                    to one spacer but pegRNAs are designed to use a different
+                    PAM site, FlexOFF pegRNAs will have permutations at positions
+                    other than these. It is not yet clear whether such pegRNAs
+                    should be considered within the training space of the scoring models.
+                    When this option is not set, codonprime-cli will surveil pegRNA designs 
+                    to strictly enforce the limits on permutation;  when it is set,
+                    this surveillance step will be skipped.""")
+
     adv.add_argument('--data',
                     action='store',
                     default=os.path.abspath(os.path.join(os.path.split(codonprime.__file__)[0],'../data/')),
@@ -240,6 +251,12 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                     bash setup_data.sh && python package_gff.py
 
                     """)
+
+    nicking_kwargs=dict(action='store_true',
+                    help="""Additionally, design nicking guides for edit (PE3)
+                    with DeepSpCas9 prediction. Note that none of the included models
+                    are designed, tested, or even cognizant of PE3 systems.""")
+    sp.add_argument("--nicking",**nicking_kwargs)
 
     adv.add_argument('--chunksize',
                     action='store',
@@ -324,7 +341,7 @@ def pes_closure(argtup) :
     return pegdf,nicking
 
 
-def model_input_handler(batchsequencedf,fQ,chunksize,nicking,loglevel) :
+def model_input_handler(batchsequencedf,fQ,chunksize,nicking,loglevel,flexout_restrictions) :
 
     locallogger=logging.getLogger(__name__)
     locallogger.setLevel(loglevel)
@@ -341,6 +358,14 @@ def model_input_handler(batchsequencedf,fQ,chunksize,nicking,loglevel) :
 
             subraw,subnick=pes_closure(pes_args)
             if subraw.shape[0] > 0 : 
+                if flexout_restrictions : 
+                    subraw=subraw.merge(batchsequencedf.rename(
+                                                    columns=dict(editseq='Input_Sequence')
+                                                    )[['Input_Sequence','intended_spacer']],
+                                                  on='Input_Sequence',
+                                                  how='left',
+                                                  )
+                    subraw=subraw.query('(intended_spacer == sgRNA) or (intended_spacer =="")').drop(columns='intended_spacer')
                 if cols is None : cols=subraw.columns
                 raws.append(subraw)
             if nicking :
@@ -405,7 +430,7 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
         peg_df['pam_disrupted']=peg_df.RTT_rc.apply(pam_disrupted)
 
         if triage <= 0 : 
-            pred_scores=est.predict(scaler.fit_transform(peg_df[_triage_feature_columns]))
+            pred_scores=est.predict(scaler.transform(peg_df[_triage_feature_columns]))
             peg_df['tmp_pred_scores']=pred_scores
             peg_df['tmp_seqrank']=peg_df.groupby('AA_reference').tmp_pred_scores.rank(ascending=False,method='min')
             rankthresh=max(abs(triage)*10,10)
@@ -437,7 +462,7 @@ def triage_scores_st(rawdf,datapath) :
     with open(os.path.join(datapath,'triage_model.pickle'),'rb') as f : 
         scaler,est=pickle.load(f)
 
-    ft=scaler.fit_transform(rawdf[_triage_feature_columns].copy())
+    ft=scaler.transform(rawdf[_triage_feature_columns].copy())
     predvals=est.predict(ft)
 
     return predvals
@@ -646,7 +671,9 @@ if len(contexts) > 0 :
 
         logger.debug('Inferred {:0>4d} chunks from {:0>7d} contexts and chunksize of {:0>4d}'.format(nchunx,ncontexts,chunksize))
 
-        mih=mp.Process(target=model_input_handler,args=(batchsequencedf,fQ,chunksize,nicking,logger.level),name='input_handler')
+        mih=mp.Process(target=model_input_handler,args=(
+            batchsequencedf,fQ,chunksize,nicking,logger.level, not ns.get('relax_flexout_restrictions',False))
+                       ,name='input_handler')
         mih.start()
         logger.debug('Started input handler')
 
@@ -740,6 +767,15 @@ if len(contexts) > 0 :
             if nicking : nick_counter=0
 
             for subraw,subnick in map(pes_closure,bsdfiter(bsdf,nicking)) : 
+                if not ns.get('relax_flexout_restrictions',False) : 
+                    subraw=subraw.merge(batchsequencedf.rename(
+                                                    columns=dict(editseq='Input_Sequence')
+                                                    )[['Input_Sequence','intended_spacer']],
+                                                  on='Input_Sequence',
+                                                  how='left',
+                                                  )
+                    subraw=subraw.query('(intended_spacer == sgRNA) or (intended_spacer =="")').drop(columns='intended_spacer')
+
                 raws.append(subraw)
                 if nicking :
                     subnick.to_csv('/tmp/nicking_part_{:0>5d}.csv')
@@ -765,7 +801,7 @@ if len(contexts) > 0 :
 
             bigfeat=bigfeat.query('(tmp_seqrank < @rankthresh) or (tmp_pred_scores >= @triage_level)').drop(
                 columns=['tmp_pred_scores','tmp_seqrank'])
-            logger.debug('Triage  : removed {} pegRNAs, leaving {}'.format(len(pred_scores)-bigfeat.shape[0],bigfeat.shape[0]))
+            logger.debug('Triage  : removed {} doubtful pegRNAs, leaving {}'.format(len(pred_scores)-bigfeat.shape[0],bigfeat.shape[0]))
             logger.info('    Done.')
 
         logger.info('Efficiency prediction [this may take some time]...')
@@ -817,7 +853,7 @@ if len(contexts) > 0 :
         pred_df=pred_df.merge(likeliest_offtarget_by_guide,on='seq_id',how='left')
         offtargets_full.to_csv(os.path.join(out_dir,"offtarget_predictions_full.csv.gz"),index=False,compression=dict(method='gzip'))
         logger.info('    Done.')
- 
+
     pred_df.to_csv(os.path.join(out_dir, "pegRNA_full_predictions.csv.gz"), index=False,compression=dict(method='gzip'))
 
 
@@ -830,7 +866,7 @@ if len(contexts) > 0 :
         summary_df=summarize(pred_df,n_summary,min_acceptable_ext3_distance=2)
         summary_df.to_csv(os.path.join(out_dir, "pegRNA_summary.csv"), index=False)
 
-    logger.info('wrote predictions')
+    logger.info('Wrote predictions for {} designs.'.format(pred_df.shape[0]))
 
     if nicking : 
         nicking_paths=filter(lambda fp: fp.endswith('.csv') and fp.startswith('nick'),
@@ -844,3 +880,14 @@ if len(contexts) > 0 :
         nick=nick.reset_index(drop=True)
         nick.to_csv(os.path.join(out_dir,"nicking_full.csv"),index=False)
         logger.info('repackaged nicking guides')
+
+
+
+if False : 
+    pd2=pred_df.merge(batchsequencedf.rename(
+                                    columns=dict(editseq='Input_Sequence')
+                                    )[['Input_Sequence','intended_spacer']],
+                                  on='Input_Sequence',
+                                  how='left',
+                                  )
+    pd2=pd2.query('(intended_spacer == sgRNA) or (intended_spacer =="")').drop(columns='intended_spacer')
