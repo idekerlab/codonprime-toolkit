@@ -2,11 +2,10 @@ The software in this repository is distributed under the PolyForm-strict license
 The model weights are distributed under the FAIR license, which is posted below.
 
 # Software License
-Copyright (c) 2026, UC Regents.  All rights reserved.  If you are interested in a commercial license, please contact UCSD Office of Innovation and Commercialization at oic-copyright@ucsd.edu.
 
-PolyForm Strict License 1.0.0
-
-<https://polyformproject.org/licenses/strict/1.0.0>
+Copyright (c) 2026, The Regents of the University of California.
+This software is covered under US patent application No. 19/544,218.  All rights reserved.  
+If you are interested in a commercial license, please contact UCSD Office of Innovation and Commercialization at oic-copyright@ucsd.edu.
 
 ## Acceptance
 
@@ -21,12 +20,6 @@ to do everything you might do with the software that would
 otherwise infringe the licensor's copyright in it for any
 permitted purpose, other than distributing the software or
 making changes or new works based on the software.
-
-## Patent License
-
-The licensor grants you a patent license for the software that
-covers patent claims the licensor can license, or becomes able
-to license, that you would infringe by using the software as provided here.
 
 ## Noncommercial Purposes
 
@@ -45,7 +38,7 @@ is use for a permitted purpose.
 Use by any charitable organization, educational institution,
 public research organization, public safety or health
 organization, environmental protection organization,
-or government institution is use for a permitted purpose
+or government institution is research use for a permitted purpose
 regardless of the source of funding or obligations resulting
 from the funding.
 
@@ -60,14 +53,6 @@ These terms do not allow you to sublicense or transfer any of
 your licenses to anyone else, or prevent the licensor from
 granting licenses to anyone else.  These terms do not imply
 any other licenses.
-
-## Patent Defense
-
-If you make any written claim that the software infringes or
-contributes to infringement of any patent, your patent license
-for the software granted under these terms ends immediately. If
-your company makes such a claim, your patent license ends
-immediately for work on behalf of your company.
 
 ## Violations
 
@@ -108,6 +93,7 @@ software under these terms.
 
 **Use** means anything you do with the software requiring one
 of your licenses.
+
 
 # Model Weight License
 
