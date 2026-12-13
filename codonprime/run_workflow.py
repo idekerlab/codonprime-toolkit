@@ -8,8 +8,8 @@ from tqdm import tqdm
 from .utilities import *
 from .model import AnnotEmbeder_InitSeq, AnnotEmbeder_MutSeq, SH_Attention, FeatureEmbAttention, \
                    MLPEmbedder, MLPDecoder, MaskGenerator, init_params_
-from .rnn.rnn import RNN_Net
-from .transformer.transformer import Transformer_Net
+#from .rnn.rnn import RNN_Net
+from .transformer import Transformer_Net
 
 from .dataset import construct_load_dataloaders, construct_load_multiple_dataloaders, compute_correction_type_weight
 from .hyperparam import RNNHyperparamConfig, TransformerHyperparamConfig
