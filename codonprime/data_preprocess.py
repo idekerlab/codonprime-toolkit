@@ -2,6 +2,7 @@
 Author: Xiaoyu Zhao <xiz140@ucsd.edu>
 Created on: 2025-11-21
 """
+
 import re
 import itertools
 import os
@@ -11,7 +12,7 @@ from scipy import stats
 from prettytable import PrettyTable
 from tqdm import tqdm
 from Bio import pairwise2
-from Bio.pairwise2 import format_alignment 
+from Bio.pairwise2 import format_alignment
 from Bio.Seq import Seq
 import time
 import argparse
@@ -27,307 +28,1620 @@ from genet.predict.Nuclease import SpCas9
 
 
 class SeqInfoExtractor:
-    def __init__(self):
-        pass
+    """
+    Sequence information extractor.
+
+    Input sequence convention:
+    - All nucleotide sequences are written in the 5' to 3' direction.
+    - wide_initial_target and wide_mutated_target are oriented along
+      the PAM-containing (nicked) DNA strand.
+    - sgRNA is the original spacer sequence encoded in the pegRNA.
+    - pbs and rtt are the actual PBS and RTT sequences encoded in
+      the pegRNA, in pegRNA orientation.
+    - The pegRNA architecture is:
+      5'-sgRNA-scaffold-RTT-PBS-3'.
+
+    Important sgRNA convention:
+    - sgRNA is kept as the original vector/pegRNA guide sequence.
+    - If sgRNA has an added 5' base that is not present in the WT target,
+      sgRNA is NOT modified.
+    - sgRNA_5G_added is marked True when sgRNA[1:] is found on the WT target.
+    - protospacerlocation_only_initial uses sgRNA[1:] only when
+      sgRNA_5G_added == True.
+    - Tm, MFE, SpCas9, and other vector/pegRNA features should use
+      the original sgRNA.
+
+    Naming convention:
+    - sgRNA is the original vector/pegRNA guide sequence.
+    - PBS, RTT, wtRTT, RToverhang, and ext are in pegRNA orientation.
+    - PBS_rc, RTT_rc, wtRTT_rc, RToverhang_rc, and ext_rc are in
+      target-sequence orientation.
+    - PBS_rc is the reverse complement of PBS.
+    - RTT_rc is the reverse complement of RTT.
+    - ext = RTT + PBS.
+    - ext_rc = PBS_rc + RTT_rc.
+
+    Orientation handling:
+    - Input pbs and rtt must already be in pegRNA orientation.
+    - No automatic orientation inference is performed.
+    - Sequence matching is used for validation, not orientation conversion.
+
+    Coordinate convention:
+    - deepeditposition and deepeditposition_lst are 0-based.
+    - All sequence locations are [start, end], 0-based, end-exclusive.
+    - edit_pos, edit_pos_lst, and RToverhang_rc_starting_pos are
+      1-based and RTT-relative.
+    - When slicing with edit_pos-style values, convert to 0-based internally.
+
+    PBS/RTT location convention:
+    - Assumes standard SpCas9 nick positioning.
+    - Nick position = protospacer end - 3.
+    - PBS_rc ends at the nick site on the WT target.
+    - RTT_rc starts at the nick site on the MUT target.
+    - WT and MUT share the same upstream coordinate system.
+
+    Optional inputs:
+    - designed_protospacer_start is a zero-based WT guide coordinate.
+    - designed_edit_index is a 0-based full-target editing coordinate.
+    - When provided for insertions or deletions, it is used instead of
+      the first-mismatch position to resolve indel position ambiguity.
+    """
+
+    REQUIRED_INPUT_COLS = [
+        "wide_initial_target",
+        "wide_mutated_target",
+        "sgRNA",
+        "pbs",
+        "rtt",
+        "edit_len",
+        "edit_pos",
+        "edit_type",
+    ]
 
     @staticmethod
-    def get_element_bounds(row, element):
-        start_idx = row['wide_initial_target'].find(row[element])
-        return [start_idx, start_idx + len(row[element])]
-
-    @staticmethod
-    def extract_wt_rtt(row):
-        wt_seq = row["wide_initial_target"]
-        pbs_seq = row["PBS"]
-        rtt_seq = row["RTT"]
-
-        if not isinstance(wt_seq, str) or not isinstance(pbs_seq, str) or not isinstance(rtt_seq, str):
+    def clean_seq(seq):
+        if pd.isna(seq):
             return ""
 
-        rtt_len = len(rtt_seq)
-        pbs_len = len(pbs_seq)
-        pbs_index = wt_seq.find(pbs_seq)
+        seq = str(seq).upper().replace(" ", "").replace("\n", "")
 
-        if pbs_index != -1:
-            start = pbs_index + pbs_len
-            end = start + rtt_len
-            return wt_seq[start:end] if end <= len(wt_seq) else wt_seq[start:]
-        return ""
+        return "" if seq == "NAN" else seq
 
     @staticmethod
-    def extract_RHA(a: str, b: str) -> str:
-        if pd.isna(a) or pd.isna(b):
+    def rc(seq):
+        seq = SeqInfoExtractor.clean_seq(seq)
+
+        if seq == "":
             return np.nan
-        a, b = a.strip().upper(), b.strip().upper()
-        ia, ib = len(a) - 1, len(b) - 1
-        while ia >= 0 and ib >= 0 and a[ia] == b[ib]:
-            ia -= 1
-            ib -= 1
-        return a[ia + 1:]
+
+        return str(Seq(seq).reverse_complement())
 
     @staticmethod
-    def extract_original_edited_base(edited: str, original: str):
-        if pd.isna(edited) or pd.isna(original):
-            return pd.Series([np.nan, np.nan])
+    def get_element_location(target_seq, query_seq):
+        target_seq = SeqInfoExtractor.clean_seq(target_seq)
+        query_seq = SeqInfoExtractor.clean_seq(query_seq)
 
-        a = str(edited).strip().upper()
-        b = str(original).strip().upper()
-        p = 0
-        m = min(len(a), len(b))
-        while p < m and a[p] == b[p]:
-            p += 1
+        if target_seq == "" or query_seq == "":
+            return [np.nan, np.nan]
 
-        ta, tb = a[p:], b[p:]
-        s = 0
-        ia, ib = len(ta) - 1, len(tb) - 1
-        while ia - s >= 0 and ib - s >= 0 and ta[ia - s] == tb[ib - s]:
-            s += 1
+        start = target_seq.find(query_seq)
 
-        edited_base = ta[:len(ta) - s] if s > 0 else ta
-        original_base = tb[:len(tb) - s] if s > 0 else tb
+        if start == -1:
+            return [np.nan, np.nan]
 
-        return pd.Series([original_base, edited_base])
+        return [start, start + len(query_seq)]
 
-    def extract_seqinfo(self, df):
-        df['wtRTT'] = df.apply(lambda row: self.extract_wt_rtt(row), axis=1)
-        df['RHA'] = df.apply(lambda row: self.extract_RHA(row['RTT'], row['wtRTT']), axis=1)
-        df[['original_base', 'edited_base']] = df.apply(
-            lambda row: self.extract_original_edited_base(row['RTT'], row['wtRTT']), axis=1
+    @staticmethod
+    def infer_sgRNA_target_status(row):
+        wt = SeqInfoExtractor.clean_seq(
+            row["wide_initial_target"]
         )
 
-        df['RTT_con'] = df['RTT'].apply(lambda s: str(Seq(s).reverse_complement()) if isinstance(s, str) else "")
-        df['PBS_con'] = df['PBS'].apply(lambda s: str(Seq(s).reverse_complement()) if isinstance(s, str) else "")
-        df['ext3'] = df.apply(
-            lambda row: row['PBS'] + row['RTT'] if isinstance(row['PBS'], str) and isinstance(row['RTT'], str) else "",
+        sg = SeqInfoExtractor.clean_seq(
+            row["sgRNA"]
+        )
+
+        if sg in wt:
+            return pd.Series({
+                "sgRNA_found_on_target": True,
+                "sgRNA_5G_added": False,
+            })
+
+        sg_trimmed = sg[1:]
+
+        if len(sg_trimmed) > 0 and sg_trimmed in wt:
+            return pd.Series({
+                "sgRNA_found_on_target": False,
+                "sgRNA_5G_added": True,
+            })
+
+        return pd.Series({
+            "sgRNA_found_on_target": False,
+            "sgRNA_5G_added": False,
+        })
+
+    @staticmethod
+    def get_sgRNA_for_location(row):
+        sg = SeqInfoExtractor.clean_seq(row["sgRNA"])
+
+        return (
+            sg[1:]
+            if bool(row.get("sgRNA_5G_added", False))
+            else sg
+        )
+
+    def check_required_inputs(self, df):
+        missing_cols = [
+            col for col in self.REQUIRED_INPUT_COLS
+            if col not in df.columns
+        ]
+
+        if missing_cols:
+            raise ValueError(
+                f"Missing required columns: {missing_cols}"
+            )
+
+        wt_len = (
+            df["wide_initial_target"].astype(str).str.len()
+        )
+
+        mut_len = (
+            df["wide_mutated_target"].astype(str).str.len()
+        )
+
+        print(
+            f"Input check passed. "
+            f"WT length: {wt_len.min()}-{wt_len.max()}, "
+            f"MUT length: {mut_len.min()}-{mut_len.max()}."
+        )
+
+    def report_sgRNA_status(self, df):
+        n_total = len(df)
+        n_direct = int(df["sgRNA_found_on_target"].sum())
+        n_added = int(df["sgRNA_5G_added"].sum())
+        n_found = n_direct + n_added
+
+        if n_direct == n_total:
+            print(
+                f"All sgRNAs ({n_total}/{n_total}) were found "
+                f"directly on WT target sequences."
+            )
+
+        elif n_found == n_total:
+            print(
+                f"All sgRNAs ({n_total}/{n_total}) were found "
+                f"on WT target sequences; "
+                f"{n_added} sgRNAs have an added 5' base "
+                f"and use sgRNA[1:] for location."
+            )
+
+        else:
+            print(
+                f"{n_found}/{n_total} sgRNAs were found "
+                f"on WT target sequences; "
+                f"{n_added} sgRNAs have an added 5' base "
+                f"and use sgRNA[1:] for location."
+            )
+
+    # ========================================================
+    # UPDATED: PBS/RTT orientation
+    # ========================================================
+
+    def finalize_pbs_rtt_orientation(self, df):
+        """
+        Input pbs and rtt must be in pegRNA orientation.
+
+        PBS and RTT retain their original input orientation.
+        PBS_rc and RTT_rc are in target-sequence orientation.
+
+        No automatic orientation inference is performed.
+        """
+
+        df = df.copy()
+
+        def fix_row(row):
+
+            PBS = self.clean_seq(row["pbs"])
+            RTT = self.clean_seq(row["rtt"])
+
+            if not PBS or not RTT:
+                raise ValueError(
+                    f"Empty PBS or RTT: "
+                    f"{row.get('seq_id', row.name)}"
+                )
+
+            PBS_rc = self.rc(PBS)
+            RTT_rc = self.rc(RTT)
+
+            return pd.Series([
+                PBS,
+                RTT,
+                PBS_rc,
+                RTT_rc
+            ])
+
+        df[[
+            "PBS",
+            "RTT",
+            "PBS_rc",
+            "RTT_rc"
+        ]] = df.apply(
+            fix_row,
             axis=1
         )
-        df['ext_con'] = df.apply(lambda row: row['RTT_con'] + row['PBS_con'], axis=1)
-        df['RHA_con'] = df['RHA'].apply(lambda s: str(Seq(s).reverse_complement()) if isinstance(s, str) else "")
 
-        df['editposition_ls'] = df['mismatches'].apply(
-            lambda x: [int(i) - 1 for i in str(x).split('|')] if pd.notna(x) else []
+        df = df.drop(columns=["pbs", "rtt"])
+
+        print(
+            "PBS/RTT input orientation preserved. "
+            "PBS_rc/RTT_rc generated for target mapping."
         )
-        df['deepeditposition_lst'] = df['editposition_ls'].apply(lambda x: [i + 21 for i in x])
-        df['deepeditposition'] = df['deepeditposition_lst'].apply(lambda x: x[0] if x else np.nan)
-        df['Editing_Position'] = df['editposition_ls'].apply(lambda x: x[0] if x else np.nan)
-
-        df['protospacerlocation_only_initial'] = df.apply(lambda row: self.get_element_bounds(row, 'sgRNA'), axis=1)
-        df['PBSlocation'] = df.apply(lambda row: self.get_element_bounds(row, 'PBS'), axis=1)
-        df['RT_initial_location'] = df.apply(lambda row: self.get_element_bounds(row, 'wtRTT'), axis=1)
-        df['RT_mutated_location'] = df['RT_initial_location']
-
-        df['RHA_startidx'] = df['editposition_ls'].apply(lambda x: x[-1] + 1 if x else np.nan)
-        df['RHA_startposition'] = df['deepeditposition_lst'].apply(lambda x: x[-1] + 1 if x else np.nan)
 
         return df
 
+    @staticmethod
+    def convert_edit_type_to_correction_type(edit_type):
+        edit_type = str(edit_type).lower()
+
+        if "ins" in edit_type:
+            return "Insertion"
+
+        if "del" in edit_type:
+            return "Deletion"
+
+        if (
+            "sub" in edit_type
+            or "snp" in edit_type
+            or "replacement" in edit_type
+        ):
+            return "Replacement"
+
+        return np.nan
+
+    # ========================================================
+    # UPDATED: Resolve indel position ambiguity
+    # ========================================================
+
+    @staticmethod
+    def extract_deepeditposition_info(row):
+        """
+        Infer substitution positions from sequence differences.
+
+        For insertions and deletions:
+        - Use designed_edit_index when provided.
+        - Validate that the designed position reproduces
+          the edited sequence.
+        - Otherwise retain the original first-mismatch convention.
+        """
+
+        wt = SeqInfoExtractor.clean_seq(
+            row["wide_initial_target"]
+        )
+
+        mut = SeqInfoExtractor.clean_seq(
+            row["wide_mutated_target"]
+        )
+
+        edit_type = str(row["edit_type"]).lower()
+
+        # ----------------------------------------------------
+        # Replacement
+        # ----------------------------------------------------
+
+        if (
+            "sub" in edit_type
+            or "snp" in edit_type
+            or "replacement" in edit_type
+        ):
+
+            diff_lst = [
+                i for i, (w, m) in enumerate(zip(wt, mut))
+                if w != m
+            ]
+
+            return pd.Series({
+                "deepeditposition":
+                    diff_lst[0] if diff_lst else np.nan,
+
+                "deepeditposition_lst": diff_lst,
+            })
+
+        # ----------------------------------------------------
+        # Insertion and deletion
+        # ----------------------------------------------------
+
+        if "ins" in edit_type or "del" in edit_type:
+
+            designed_pos = row.get(
+                "designed_edit_index",
+                np.nan
+            )
+
+            # Prefer the original designed position
+
+            if pd.notna(designed_pos):
+
+                pos = int(designed_pos)
+                edit_len = int(row["edit_len"])
+
+                # Validate insertion
+
+                if "ins" in edit_type:
+
+                    valid = (
+                        edit_len > 0
+                        and len(mut) == len(wt) + edit_len
+                        and 0 <= pos <= len(wt)
+                        and mut[:pos] + mut[pos + edit_len:] == wt
+                    )
+
+                # Validate deletion
+
+                else:
+
+                    valid = (
+                        edit_len > 0
+                        and len(mut) == len(wt) - edit_len
+                        and 0 <= pos <= len(wt) - edit_len
+                        and wt[:pos] + wt[pos + edit_len:] == mut
+                    )
+
+                if float(designed_pos) != pos or not valid:
+
+                    raise ValueError(
+                        f"Invalid designed editing position: "
+                        f"seq_id={row.get('seq_id', row.name)}, "
+                        f"edit_type={edit_type}, "
+                        f"edit_len={edit_len}, "
+                        f"designed_pos={designed_pos}"
+                    )
+
+            # Preserve original behavior if the designed
+            # coordinate is unavailable
+
+            else:
+
+                pos = 0
+
+                while (
+                    pos < min(len(wt), len(mut))
+                    and wt[pos] == mut[pos]
+                ):
+                    pos += 1
+
+            return pd.Series({
+                "deepeditposition": pos,
+                "deepeditposition_lst": [pos],
+            })
+
+        raise ValueError(
+            f"Unknown edit_type: {row['edit_type']}"
+        )
+
+    @staticmethod
+    def extract_original_and_edited_base(row):
+
+        wt = SeqInfoExtractor.clean_seq(
+            row["wide_initial_target"]
+        )
+
+        mut = SeqInfoExtractor.clean_seq(
+            row["wide_mutated_target"]
+        )
+
+        edit_type = str(row["edit_type"]).lower()
+        edit_len = int(row["edit_len"])
+        pos = int(row["deepeditposition"])
+
+        if "ins" in edit_type:
+
+            return pd.Series({
+                "original_base": "-",
+                "edited_base": mut[pos:pos + edit_len]
+            })
+
+        if "del" in edit_type:
+
+            return pd.Series({
+                "original_base": wt[pos:pos + edit_len],
+                "edited_base": "-"
+            })
+
+        if (
+            "sub" in edit_type
+            or "snp" in edit_type
+            or "replacement" in edit_type
+        ):
+
+            diff_positions = row["deepeditposition_lst"]
+
+            return pd.Series({
+                "original_base": "".join(
+                    [wt[i] for i in diff_positions]
+                ),
+
+                "edited_base": "".join(
+                    [mut[i] for i in diff_positions]
+                ),
+            })
+
+        raise ValueError(
+            f"Unknown edit_type: {row['edit_type']}"
+        )
+
+    # ========================================================
+    # NEW: Resolve PBS/RTT location ambiguity
+    # ========================================================
+
+    def resolve_protospacer_location(self, row):
+        """Resolve the genomic guide location before mapping PBS and RTT.
+
+        designed_protospacer_start, when provided, is a zero-based
+        coordinate on the WT target. Otherwise preserve unique matches;
+        resolve repeated matches only if one has an NGG PAM and matching
+        nick-anchored PBS/RTT sequences. Never choose an arbitrary repeat.
+        """
+        wt = self.clean_seq(row["wide_initial_target"])
+        mut = self.clean_seq(row["wide_mutated_target"])
+        guide = self.get_sgRNA_for_location(row)
+        seq_id = row.get("seq_id", row.name)
+
+        if not guide:
+            raise ValueError(f"Empty guide: {seq_id}")
+
+        designed_start = row.get("designed_protospacer_start", np.nan)
+        if pd.notna(designed_start):
+            try:
+                start = int(designed_start)
+                if float(designed_start) != start:
+                    raise ValueError("noninteger start")
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(
+                    f"Invalid designed protospacer start: {seq_id}"
+                ) from exc
+
+            end = start + len(guide)
+            if not (0 <= start < end <= len(wt)) or wt[start:end] != guide:
+                raise ValueError(
+                    f"Designed protospacer does not match WT: {seq_id}"
+                )
+            # PBS/RTT geometry is validated in get_pbs_rtt_locations.
+            # Explicit coordinates do not assume a particular PAM variant.
+            return [start, end]
+
+        starts = []
+        start = wt.find(guide)
+        while start != -1:
+            starts.append(start)
+            start = wt.find(guide, start + 1)
+
+        if not starts:
+            raise ValueError(f"Protospacer not found: {seq_id}")
+
+        if len(starts) == 1:
+            return [starts[0], starts[0] + len(guide)]
+
+        pbs_rc = self.clean_seq(row["PBS_rc"])
+        rtt_rc = self.clean_seq(row["RTT_rc"])
+        valid = []
+
+        for start in starts:
+            end = start + len(guide)
+            nick = end - 3
+            pbs_start = nick - len(pbs_rc)
+            rtt_end = nick + len(rtt_rc)
+            pam = wt[end:end + 3]
+
+            if (
+                len(pam) == 3 and pam[1:] == "GG"
+                and pbs_rc and rtt_rc
+                and 0 <= pbs_start < nick <= len(wt)
+                and 0 <= nick < rtt_end <= len(mut)
+                and wt[:nick] == mut[:nick]
+                and wt[pbs_start:nick] == pbs_rc
+                and mut[nick:rtt_end] == rtt_rc
+            ):
+                valid.append([start, end])
+
+        if len(valid) != 1:
+            raise ValueError(
+                f"Cannot resolve repeated protospacer: {seq_id}; "
+                f"matches={starts}, valid_locations={valid}. "
+                "Provide designed_protospacer_start."
+            )
+
+        return valid[0]
+
+    def get_pbs_rtt_locations(self, row):
+        """
+        Determine PBS and RTT locations relative to the SpCas9 nick site.
+
+        All locations are 0-based and end-exclusive.
+
+        PBS_rc ends at the nick site on WT.
+        RTT_rc starts at the nick site on MUT.
+
+        Assumes:
+        - Standard SpCas9 nick positioning.
+        - WT and MUT are in PAM-containing strand orientation.
+        - WT and MUT share the same upstream coordinate system.
+        """
+
+        wt = self.clean_seq(
+            row["wide_initial_target"]
+        )
+
+        mut = self.clean_seq(
+            row["wide_mutated_target"]
+        )
+
+        PBS_rc = self.clean_seq(
+            row["PBS_rc"]
+        )
+
+        RTT_rc = self.clean_seq(
+            row["RTT_rc"]
+        )
+
+        seq_id = row.get("seq_id", row.name)
+
+        # ----------------------------------------------------
+        # 1. Get protospacer location
+        # ----------------------------------------------------
+
+        proto_start, proto_end = (
+            row["protospacerlocation_only_initial"]
+        )
+
+        if pd.isna(proto_start) or pd.isna(proto_end):
+
+            raise ValueError(
+                f"Protospacer not found: {seq_id}"
+            )
+
+        proto_start = int(proto_start)
+        proto_end = int(proto_end)
+
+        guide = self.get_sgRNA_for_location(row)
+
+        if (
+            not guide
+            or wt[proto_start:proto_end] != guide
+        ):
+
+            raise ValueError(
+                f"Invalid protospacer location: {seq_id}"
+            )
+
+        # Protospacer ambiguity was resolved before this validation.
+
+        # ----------------------------------------------------
+        # 2. Determine nick position
+        # ----------------------------------------------------
+
+        nick_pos = proto_end - 3
+
+        # ----------------------------------------------------
+        # 3. Determine PBS and RTT locations
+        # ----------------------------------------------------
+
+        pbs_start = nick_pos - len(PBS_rc)
+        pbs_end = nick_pos
+
+        rtt_start = nick_pos
+        rtt_end = nick_pos + len(RTT_rc)
+
+        # ----------------------------------------------------
+        # 4. Validate sequence boundaries
+        # ----------------------------------------------------
+
+        if not (
+            0 <= pbs_start < pbs_end <= len(wt)
+            and
+            0 <= rtt_start < rtt_end <= len(mut)
+        ):
+
+            raise ValueError(
+                f"Invalid PBS/RTT boundaries: {seq_id}"
+            )
+
+        # WT and MUT must share the same sequence before nick
+
+        if wt[:nick_pos] != mut[:nick_pos]:
+
+            raise ValueError(
+                f"WT/MUT upstream mismatch: {seq_id}"
+            )
+
+        # ----------------------------------------------------
+        # 5. Validate PBS at its designed location
+        # ----------------------------------------------------
+
+        if wt[pbs_start:pbs_end] != PBS_rc:
+
+            raise ValueError(
+                f"PBS location mismatch: {seq_id}\n"
+                f"PBS_rc: {PBS_rc}\n"
+                f"WT region: {wt[pbs_start:pbs_end]}\n"
+                f"Location: {[pbs_start, pbs_end]}"
+            )
+
+        # ----------------------------------------------------
+        # 6. Validate RTT at its designed location
+        # ----------------------------------------------------
+
+        if mut[rtt_start:rtt_end] != RTT_rc:
+
+            raise ValueError(
+                f"RTT location mismatch: {seq_id}\n"
+                f"RTT_rc: {RTT_rc}\n"
+                f"MUT region: {mut[rtt_start:rtt_end]}\n"
+                f"Location: {[rtt_start, rtt_end]}"
+            )
+
+        return pd.Series({
+            "PBSlocation": [
+                pbs_start,
+                pbs_end
+            ],
+
+            "RT_mutated_location": [
+                rtt_start,
+                rtt_end
+            ]
+        })
+
+    @staticmethod
+    def get_RT_initial_location(row):
+
+        mut_start, mut_end = row["RT_mutated_location"]
+
+        if pd.isna(mut_start) or pd.isna(mut_end):
+
+            return [np.nan, np.nan]
+
+        edit_type = str(row["edit_type"]).lower()
+        edit_len = int(row["edit_len"])
+        deep_pos = int(row["deepeditposition"])
+
+        if (
+            "sub" in edit_type
+            or "snp" in edit_type
+            or "replacement" in edit_type
+        ):
+
+            return [mut_start, mut_end]
+
+        if "ins" in edit_type:
+
+            if mut_start <= deep_pos < mut_end:
+
+                return [
+                    mut_start,
+                    mut_end - edit_len
+                ]
+
+            if mut_start > deep_pos:
+
+                return [
+                    mut_start - edit_len,
+                    mut_end - edit_len
+                ]
+
+            return [mut_start, mut_end]
+
+        if "del" in edit_type:
+
+            if mut_start <= deep_pos <= mut_end:
+
+                return [
+                    mut_start,
+                    mut_end + edit_len
+                ]
+
+            if mut_start > deep_pos:
+
+                return [
+                    mut_start + edit_len,
+                    mut_end + edit_len
+                ]
+
+            return [mut_start, mut_end]
+
+        return [np.nan, np.nan]
+
+    @staticmethod
+    def extract_wtRTT_rc(row):
+
+        wt = SeqInfoExtractor.clean_seq(
+            row["wide_initial_target"]
+        )
+
+        loc = row["RT_initial_location"]
+
+        if not isinstance(loc, (list, tuple)) or len(loc) != 2:
+
+            return ""
+
+        start, end = loc
+
+        if pd.isna(start) or pd.isna(end):
+
+            return ""
+
+        return wt[int(start):int(end)]
+
+    @staticmethod
+    def extract_edit_pos_lst(row):
+
+        edit_type = str(row["edit_type"]).lower()
+
+        if (
+            "sub" in edit_type
+            or "snp" in edit_type
+            or "replacement" in edit_type
+        ):
+
+            wtRTT_rc = SeqInfoExtractor.clean_seq(
+                row["wtRTT_rc"]
+            )
+
+            RTT_rc = SeqInfoExtractor.clean_seq(
+                row["RTT_rc"]
+            )
+
+            return [
+                i + 1
+                for i, (w, m) in enumerate(
+                    zip(wtRTT_rc, RTT_rc)
+                )
+                if w != m
+            ]
+
+        if "ins" in edit_type or "del" in edit_type:
+
+            return [int(row["edit_pos"])]
+
+        return []
+
+    @staticmethod
+    def extract_RToverhang_rc_starting_pos(row):
+
+        edit_type = str(row["edit_type"]).lower()
+        edit_pos_lst = row["edit_pos_lst"]
+        edit_len = int(row["edit_len"])
+
+        if (
+            not isinstance(edit_pos_lst, list)
+            or len(edit_pos_lst) == 0
+        ):
+
+            return np.nan
+
+        if (
+            "sub" in edit_type
+            or "snp" in edit_type
+            or "replacement" in edit_type
+        ):
+
+            return max(edit_pos_lst) + 1
+
+        if "ins" in edit_type:
+
+            return edit_pos_lst[0] + edit_len
+
+        if "del" in edit_type:
+
+            return edit_pos_lst[0]
+
+        return np.nan
+
+    def extract_RToverhang(self, row):
+
+        RTT_rc = self.clean_seq(
+            row["RTT_rc"]
+        )
+
+        start_1based = row[
+            "RToverhang_rc_starting_pos"
+        ]
+
+        if RTT_rc == "" or pd.isna(start_1based):
+
+            return pd.Series({
+                "RToverhang_rc": "",
+                "RToverhang": ""
+            })
+
+        start_0based = int(start_1based) - 1
+
+        if start_0based < 0:
+
+            return pd.Series({
+                "RToverhang_rc": "",
+                "RToverhang": ""
+            })
+
+        RToverhang_rc = RTT_rc[start_0based:]
+        RToverhang = self.rc(RToverhang_rc)
+
+        return pd.Series({
+            "RToverhang_rc": RToverhang_rc,
+            "RToverhang": RToverhang,
+        })
+
+    # ========================================================
+    # Main sequence information extraction
+    # ========================================================
+
+    def extract_seqinfo(self, df):
+
+        df = df.copy()
+
+        self.check_required_inputs(df)
+
+        # ----------------------------------------------------
+        # 1. Clean input sequences
+        # ----------------------------------------------------
+
+        df["wide_initial_target"] = (
+            df["wide_initial_target"].apply(self.clean_seq)
+        )
+
+        df["wide_mutated_target"] = (
+            df["wide_mutated_target"].apply(self.clean_seq)
+        )
+
+        df["sgRNA"] = (
+            df["sgRNA"].apply(self.clean_seq)
+        )
+
+        # ----------------------------------------------------
+        # 2. Determine sgRNA status
+        # ----------------------------------------------------
+
+        df[[
+            "sgRNA_found_on_target",
+            "sgRNA_5G_added"
+        ]] = df.apply(
+            self.infer_sgRNA_target_status,
+            axis=1,
+        )
+
+        self.report_sgRNA_status(df)
+
+        # ----------------------------------------------------
+        # 3. Standardize PBS/RTT naming and orientation
+        # ----------------------------------------------------
+
+        df = self.finalize_pbs_rtt_orientation(df)
+
+        # ----------------------------------------------------
+        # 4. Determine correction type and length
+        # ----------------------------------------------------
+
+        df["Correction_Type"] = (
+            df["edit_type"].apply(
+                self.convert_edit_type_to_correction_type
+            )
+        )
+
+        df["Correction_Length"] = (
+            df["edit_len"].astype(int)
+        )
+
+        df["Correction_Length_effective"] = (
+            df["edit_len"].astype(int)
+        )
+
+        # ----------------------------------------------------
+        # 5. Determine editing positions
+        # ----------------------------------------------------
+
+        df[[
+            "deepeditposition",
+            "deepeditposition_lst"
+        ]] = df.apply(
+            self.extract_deepeditposition_info,
+            axis=1,
+        )
+
+        # For replacements, the effective length counts actual changed
+        # nucleotides rather than the full designed correction span.
+        # Insertions and deletions retain the designed indel length.
+        replacement_mask = df["Correction_Type"].eq("Replacement")
+        df.loc[replacement_mask, "Correction_Length_effective"] = (
+            df.loc[replacement_mask, "deepeditposition_lst"].map(len)
+        )
+
+        # ----------------------------------------------------
+        # 6. Extract original and edited nucleotides
+        # ----------------------------------------------------
+
+        df[[
+            "original_base",
+            "edited_base"
+        ]] = df.apply(
+            self.extract_original_and_edited_base,
+            axis=1,
+        )
+
+        # ----------------------------------------------------
+        # 7. Determine protospacer location
+        # ----------------------------------------------------
+
+        df["protospacerlocation_only_initial"] = df.apply(
+            self.resolve_protospacer_location,
+            axis=1,
+        )
+
+        # ----------------------------------------------------
+        # 8. UPDATED: Determine PBS/RTT locations
+        #    relative to the nick site
+        # ----------------------------------------------------
+
+        df[[
+            "PBSlocation",
+            "RT_mutated_location"
+        ]] = df.apply(
+            self.get_pbs_rtt_locations,
+            axis=1
+        )
+
+        print(
+            f"PBS and RTT locations validated: "
+            f"{len(df)}/{len(df)}."
+        )
+
+        # ----------------------------------------------------
+        # 9. Determine WT RTT location and sequence
+        # ----------------------------------------------------
+
+        df["RT_initial_location"] = df.apply(
+            self.get_RT_initial_location,
+            axis=1
+        )
+
+        df["wtRTT_rc"] = df.apply(
+            self.extract_wtRTT_rc,
+            axis=1
+        )
+
+        df["wtRTT"] = df["wtRTT_rc"].apply(
+            lambda s: self.rc(s)
+            if self.clean_seq(s) != "" else ""
+        )
+
+        # ----------------------------------------------------
+        # 10. Determine RTT-relative editing positions
+        # ----------------------------------------------------
+
+        df["edit_pos_lst"] = df.apply(
+            self.extract_edit_pos_lst,
+            axis=1
+        )
+
+        # ----------------------------------------------------
+        # 11. Extract RT overhang
+        # ----------------------------------------------------
+
+        df["RToverhang_rc_starting_pos"] = df.apply(
+            self.extract_RToverhang_rc_starting_pos,
+            axis=1,
+        )
+
+        df[[
+            "RToverhang_rc",
+            "RToverhang"
+        ]] = df.apply(
+            self.extract_RToverhang,
+            axis=1,
+        )
+
+        # ----------------------------------------------------
+        # 12. Construct extension sequences
+        # ----------------------------------------------------
+
+        df["ext"] = df.apply(
+            lambda row:
+                self.clean_seq(row["RTT"])
+                + self.clean_seq(row["PBS"]),
+            axis=1,
+        )
+
+        df["ext_rc"] = df.apply(
+            lambda row:
+                self.clean_seq(row["PBS_rc"])
+                + self.clean_seq(row["RTT_rc"]),
+            axis=1,
+        )
+
+        print("Finished extracting sequence information.")
+
+        return df
+
+# =============================================================
+# Sequence feature extractor
+# =============================================================
 
 class SeqFeatExtractor:
+    """
+    Feature extractor for pegRNA / prime-editing sequence features.
+
+    Expected input columns from SeqInfoExtractor:
+    - sgRNA, PBS, RTT, wtRTT, RToverhang, ext
+        are in pegRNA orientation.
+
+    - PBS_rc, RTT_rc, wtRTT_rc, RToverhang_rc, ext_rc
+        are in target-sequence orientation.
+
+    Coordinate convention:
+    - edit_pos_lst is 1-based and RTT-relative.
+    - RToverhang_rc_starting_pos is 1-based and RTT_rc-relative.
+    - deepeditposition is 0-based and target-sequence-relative.
+
+    Notes:
+    - RToverhangmatches is computed in target orientation using:
+        RToverhang_rc + wide_mutated_target.
+    - Tm/GC features are computed from pegRNA-orientation sequences.
+    - MFE features are available but not automatically added.
+    """
+
     def __init__(self, scaffold=""):
         self.scaffold = scaffold
 
     @staticmethod
+    def clean_seq(seq):
+        if pd.isna(seq):
+            return ""
+
+        seq = str(seq).upper().replace(" ", "").replace("\n", "")
+
+        if seq == "NAN":
+            return ""
+
+        return seq
+
+    @staticmethod
     def max_poly(seq, base):
-        """Longest run of a given base in a sequence."""
+        seq = SeqFeatExtractor.clean_seq(seq)
+
         max_count, count = 0, 0
+
         for char in seq:
+
             if char == base:
                 count += 1
                 max_count = max(max_count, count)
+
             else:
                 count = 0
+
         return max_count
 
     @staticmethod
     def gc_count(seq):
+        seq = SeqFeatExtractor.clean_seq(seq)
+
         return seq.count("G") + seq.count("C")
 
     @staticmethod
-    def calculate_tm_mismatched(row):
-        """Tm between RTT and wtRTT with mismatch adjustment."""
+    def safe_gc_fraction(seq):
+        seq = SeqFeatExtractor.clean_seq(seq)
+
+        if len(seq) == 0:
+            return 0
+
+        return (
+            100
+            * (seq.count("G") + seq.count("C"))
+            / len(seq)
+        )
+
+    @staticmethod
+    def safe_tm_nn(seq):
+        seq = SeqFeatExtractor.clean_seq(seq)
+
+        if len(seq) == 0:
+            return np.nan
+
         try:
-            return mt.Tm_NN(Seq(row['RTT']), c_seq=Seq(row['wtRTT']), nn_table=mt.DNA_NN1)
-        except ValueError:
-            RTT, wtRTT = str(row['RTT']), str(row['wtRTT'])
-            mismatches = sum(1 for a, b in zip(RTT, wtRTT) if a != b)
-            return mt.Tm_NN(Seq(RTT), nn_table=mt.DNA_NN1) - (1.0 * mismatches)
+            return mt.Tm_NN(
+                Seq(seq),
+                nn_table=mt.DNA_NN1
+            )
+
+        except Exception:
+            return np.nan
+
+    @staticmethod
+    def safe_tm_wallace(seq):
+        seq = SeqFeatExtractor.clean_seq(seq)
+
+        if len(seq) == 0:
+            return np.nan
+
+        try:
+            return mt.Tm_Wallace(Seq(seq))
+
+        except Exception:
+            return np.nan
+
+    @staticmethod
+    def calculate_tm_mismatched(row):
+        """
+        Tm between RTT and wtRTT in pegRNA orientation.
+        """
+
+        RTT = SeqFeatExtractor.clean_seq(
+            row.get("RTT", "")
+        )
+
+        wtRTT = SeqFeatExtractor.clean_seq(
+            row.get("wtRTT", "")
+        )
+
+        if len(RTT) == 0 or len(wtRTT) == 0:
+            return np.nan
+
+        try:
+            return mt.Tm_NN(
+                Seq(RTT),
+                c_seq=Seq(wtRTT),
+                nn_table=mt.DNA_NN1
+            )
+
+        except Exception:
+
+            mismatches = sum(
+                1 for a, b in zip(RTT, wtRTT)
+                if a != b
+            )
+
+            base_tm = SeqFeatExtractor.safe_tm_nn(RTT)
+
+            if pd.isna(base_tm):
+                return np.nan
+
+            return base_tm - mismatches
 
     @staticmethod
     def calculate_mfe(seq, is_dna=True):
-        """Minimum Free Energy folding (ViennaRNA)."""
-        if pd.isna(seq) or not seq:
+        """
+        Minimum free energy folding.
+        Requires ViennaRNA fold_compound.
+        """
+
+        seq = SeqFeatExtractor.clean_seq(seq)
+
+        if len(seq) == 0:
             return None
+
         if is_dna:
             seq = str(Seq(seq).transcribe())
+
         fc = fold_compound(seq)
         _, mfe_value = fc.mfe()
+
         return mfe_value
 
     def add_lengths(self, df):
-        df['RTlength'] = df.RTT.apply(len)
-        df['PBSlength'] = df.PBS.apply(len)
-        df['extlength'] = df['RTlength'] + df['PBSlength']
-        df['RToverhanglength'] =  df.RHA.apply(len)
-        df['Correction_Length'] = df['mismatch_max_distance']
-        
+
+        df["RTlength"] = df["RTT"].apply(
+            lambda s: len(self.clean_seq(s))
+        )
+
+        df["PBSlength"] = df["PBS"].apply(
+            lambda s: len(self.clean_seq(s))
+        )
+
+        df["extlength"] = df["ext"].apply(
+            lambda s: len(self.clean_seq(s))
+        )
+
+        df["RToverhanglength"] = df["RToverhang"].apply(
+            lambda s: len(self.clean_seq(s))
+        )
+
         return df
 
     def add_poly_features(self, df):
-        for region in ['RTT', 'PBS', 'RHA']:
-            for base in ['A', 'C', 'G', 'T']:
-                col = f"poly{base}_{region}"
-                df[col] = df.apply(lambda row: self.max_poly(row[region], base), axis=1)
-        return df
-        
-    def add_gc_features(self, df):
-        df['nGC_PBS'] = df['PBS'].apply(self.gc_count)
-        df['nGC_RTT'] = df['RTT'].apply(self.gc_count)
-        df['nGC_ext'] = df['ext3'].apply(self.gc_count)
-        df['nGC_RHA'] = df['RHA'].apply(self.gc_count)
-        df['nGC_edited_base'] = df['edited_base'].apply(self.gc_count)
 
-        df['fGC_PBS'] = df['PBS'].apply(lambda s: 100 * gc_fraction(s))
-        df['fGC_RTT'] = df['RTT'].apply(lambda s: 100 * gc_fraction(s))
-        df['fGC_ext'] = df['ext3'].apply(lambda s: 100 * gc_fraction(s))
-        df['fGC_RHA'] = df['RHA'].apply(lambda s: 100 * gc_fraction(s))
-        df['fGC_edited_base'] = df['edited_base'].apply(lambda s: 100 * gc_fraction(s))
+        for region in ["RTT", "PBS", "RToverhang"]:
+
+            for base in ["A", "C", "G", "T"]:
+
+                df[f"poly{base}_{region}"] = (
+                    df[region].apply(
+                        lambda s: self.max_poly(s, base)
+                    )
+                )
+
+        return df
+
+    def add_gc_features(self, df):
+
+        df["nGC_PBS"] = df["PBS"].apply(
+            self.gc_count
+        )
+
+        df["nGC_RTT"] = df["RTT"].apply(
+            self.gc_count
+        )
+
+        df["nGC_ext"] = df["ext"].apply(
+            self.gc_count
+        )
+
+        df["nGC_RToverhang"] = df["RToverhang"].apply(
+            self.gc_count
+        )
+
+        df["nGC_edited_base"] = df["edited_base"].apply(
+            self.gc_count
+        )
+
+        df["fGC_PBS"] = df["PBS"].apply(
+            self.safe_gc_fraction
+        )
+
+        df["fGC_RTT"] = df["RTT"].apply(
+            self.safe_gc_fraction
+        )
+
+        df["fGC_ext"] = df["ext"].apply(
+            self.safe_gc_fraction
+        )
+
+        df["fGC_RToverhang"] = df["RToverhang"].apply(
+            self.safe_gc_fraction
+        )
+
+        df["fGC_edited_base"] = df["edited_base"].apply(
+            self.safe_gc_fraction
+        )
+
         return df
 
     def add_tm_features(self, df):
-        df['Tm_wtRTT_RTT'] = df.apply(self.calculate_tm_mismatched, axis=1)
-        df['Tm_PBS'] = df['PBS'].apply(lambda s: mt.Tm_NN(Seq(s), nn_table=mt.DNA_NN1))
-        df['Tm_RTT'] = df['RTT'].apply(lambda s: mt.Tm_NN(Seq(s), nn_table=mt.DNA_NN1))
-        df['Tm_wtRTT'] = df['wtRTT'].apply(lambda s: mt.Tm_NN(Seq(s), nn_table=mt.DNA_NN1))
+
+        df["Tm_wtRTT_RTT"] = df.apply(
+            self.calculate_tm_mismatched,
+            axis=1
+        )
+
+        df["Tm_PBS"] = df["PBS"].apply(
+            self.safe_tm_nn
+        )
+
+        df["Tm_RTT"] = df["RTT"].apply(
+            self.safe_tm_nn
+        )
+
+        df["Tm_ext"] = df["ext"].apply(
+            self.safe_tm_nn
+        )
+
+        df["Tm_RToverhang"] = df["RToverhang"].apply(
+            self.safe_tm_nn
+        )
+
+        df["Tm_wtRTT"] = df["wtRTT"].apply(
+            self.safe_tm_nn
+        )
+
         return df
 
     def add_spcas9_score(self, df):
-        sgRNA_30 = df['wide_initial_target'].apply(lambda s: s[:30])
+
+        sgRNA_30 = df["wide_initial_target"].apply(
+            lambda s: self.clean_seq(s)[:30]
+        )
+
         out = SpCas9().predict(sgRNA_30)
-        df['DeepSpCas9_score'] = out['SpCas9']
+
+        df["DeepSpCas9_score"] = out["SpCas9"]
+
         return df
 
     def add_pam_feature(self, df):
-        df['PAM'] = df['mismatches'].apply(
-            lambda x: 1 if isinstance(x, str) and any(pos in ['5', '6'] for pos in x.strip().split('|')) else 0
+        """
+        PAM-proximal edit indicator.
+
+        Uses edit_pos_lst, which is 1-based and RTT-relative.
+
+        PAM = 1 if any edited position is 5 or 6.
+        """
+
+        df["PAM"] = df["edit_pos_lst"].apply(
+            lambda lst: (
+                1
+                if isinstance(lst, list)
+                and any(pos in [5, 6] for pos in lst)
+                else 0
+            )
         )
+
         return df
 
     def add_mfe_features(self, df):
-        df['MFE_1'] = df.apply(lambda row: self.calculate_mfe('G' + row['sgRNA']), axis=1)
-        df['MFE_2'] = df['RTT_con'].apply(self.calculate_mfe)
-        df['MFE_3'] = df['PBS_con'].apply(self.calculate_mfe)
-        df['MFE_4'] = df['ext_con'].apply(self.calculate_mfe)
-        df['MFE_8'] = df['sgRNA'].apply(lambda s: self.calculate_mfe(s + self.scaffold))
-        df['MFE_9'] = df['ext_con'].apply(lambda s: self.calculate_mfe(self.scaffold + s))
-        df['MFE_10'] = df.apply(lambda row: self.calculate_mfe(row['sgRNA'] + self.scaffold + row['ext_con']), axis=1)
-        return df
-        
-    def RToverhangmatches(self, RToverhang, edited_seq, start_pos, overhang_len):
         """
-        Count how many times the RT overhang (RToverhang) matches a region in the
-        edited sequence that spans from `start_pos` to `start_pos + overhang_len + 15`.
+        Optional MFE features.
+        Run this manually only when ViennaRNA is available.
+        """
 
-        This helps detect unintended matches that could prevent editing of insertions
-        or deletions due to repetitive motifs.
-        """
-        if not all(isinstance(x, str) for x in [RToverhang, edited_seq]) or not isinstance(start_pos, int) or not isinstance(overhang_len, int):
+        df["MFE_1"] = df.apply(
+            lambda row: self.calculate_mfe(
+                "G" + self.clean_seq(row["sgRNA"])
+            ),
+            axis=1
+        )
+
+        df["MFE_2"] = df["RTT"].apply(
+            self.calculate_mfe
+        )
+
+        df["MFE_3"] = df["PBS"].apply(
+            self.calculate_mfe
+        )
+
+        df["MFE_4"] = df["ext"].apply(
+            self.calculate_mfe
+        )
+
+        df["MFE_8"] = df["sgRNA"].apply(
+            lambda s: self.calculate_mfe(
+                self.clean_seq(s) + self.scaffold
+            )
+        )
+
+        df["MFE_9"] = df["ext"].apply(
+            lambda s: self.calculate_mfe(
+                self.scaffold + self.clean_seq(s)
+            )
+        )
+
+        df["MFE_10"] = df.apply(
+            lambda row: self.calculate_mfe(
+                self.clean_seq(row["sgRNA"])
+                + self.scaffold
+                + self.clean_seq(row["ext"])
+            ),
+            axis=1
+        )
+
+        return df
+
+    @staticmethod
+    def occurrences(string, sub):
+
+        string = SeqFeatExtractor.clean_seq(string)
+        sub = SeqFeatExtractor.clean_seq(sub)
+
+        if len(string) == 0 or len(sub) == 0:
             return 0
 
-        end_pos = start_pos + overhang_len + 15
-        search_window = edited_seq[start_pos:end_pos]
-        return sum(
-            1 for i in range(len(search_window) - len(RToverhang) + 1)
-            if search_window[i:i + len(RToverhang)] == RToverhang
-        )
+        count = 0
+        start = 0
+
+        while True:
+
+            start = string.find(sub, start) + 1
+
+            if start > 0:
+                count += 1
+
+            else:
+                return count
+
+    def RToverhangmatches(
+        self,
+        RToverhang_rc,
+        edited_seq,
+        RT_mutated_location
+    ):
+        """
+        Count overlapping RT overhang matches in the edited target.
+
+        RT_mutated_location is 0-based and end-exclusive.
+        RToverhang_rc is the terminal portion of RTT_rc.
+        Search the intended overhang and up to 15 downstream bases.
+        Include the intended match in the count.
+        """
+        RToverhang_rc = self.clean_seq(RToverhang_rc)
+        edited_seq = self.clean_seq(edited_seq)
+
+        if len(RToverhang_rc) == 0:
+            return 0
+
+        overhang_len = len(RToverhang_rc)
+        rt_start, rt_end = parse_range(RT_mutated_location)
+
+        # Convert to full mutated target coordinates.
+        start_0based = rt_end - overhang_len
+
+        if not (
+            0 <= rt_start <= start_0based < rt_end <= len(edited_seq)
+        ):
+            raise ValueError(
+                f"Invalid RT overhang location: "
+                f"RT_mutated_location={RT_mutated_location}, "
+                f"overhang_len={overhang_len}"
+            )
+
+        if edited_seq[start_0based:rt_end] != RToverhang_rc:
+            raise ValueError(
+                f"RT overhang sequence mismatch:\n"
+                f"Expected: {RToverhang_rc}\n"
+                f"Observed: {edited_seq[start_0based:rt_end]}"
+            )
+
+        search_window = edited_seq[start_0based:rt_end + 15]
+
+        return self.occurrences(search_window, RToverhang_rc)
 
     def add_RToverhang_feature(self, df):
-        """
-        Adds the 'RToverhangmatches' column to the dataframe. This value counts
-        how many times the RHA sequence (RT overhang) appears within a specific
-        window downstream of its insertion point in the edited sequence.
-        """
-        df['RToverhangmatches'] = df.apply(
+        """Add RToverhangmatches using full-target coordinates."""
+        df["RToverhangmatches"] = df.apply(
             lambda row: self.RToverhangmatches(
-                row.get('RHA', ''),
-                row.get('Edited74_On', ''),
-                row.get('RHA_startposition', 0),
-                row.get('RHA_len_correct', 0)
-            ), axis=1
+                row["RToverhang_rc"],
+                row["wide_mutated_target"],
+                row["RT_mutated_location"]
+            ),
+            axis=1
         )
+
         return df
 
     def add_Tm_Wallace(self, df):
         """
-        Compute melting temperature using Wallace rule for several sequence regions
-        and individual base changes, and add them as new columns in the dataframe.
-        """
-        def compute_tm_wallace(row):
-            protospacermt = mt.Tm_Wallace(Seq(row['sgRNA']))
-            extensionmt = mt.Tm_Wallace(Seq(row['ext_con']))
-            RTmt = mt.Tm_Wallace(Seq(row['RTT_con']))
-            RToverhangmt = mt.Tm_Wallace(Seq(row['RHA_con']))
-            PBSmt = mt.Tm_Wallace(Seq(row['PBS']))
+        Wallace-rule Tm features.
 
-            # Handle indels (indicated by "-")
-            if row['original_base'] == '-':
+        Uses pegRNA-orientation sequences:
+        - sgRNA
+        - ext
+        - RTT
+        - RToverhang
+        - PBS
+        """
+
+        def compute_tm_wallace(row):
+
+            protospacermt = self.safe_tm_wallace(
+                row.get("sgRNA", "")
+            )
+
+            extensionmt = self.safe_tm_wallace(
+                row.get("ext", "")
+            )
+
+            RTmt = self.safe_tm_wallace(
+                row.get("RTT", "")
+            )
+
+            RToverhangmt = self.safe_tm_wallace(
+                row.get("RToverhang", "")
+            )
+
+            PBSmt = self.safe_tm_wallace(
+                row.get("PBS", "")
+            )
+
+            if row.get("original_base", "") == "-":
+
                 original_base_mt = 0
                 original_base_mt_nan = 1
+
             else:
-                original_base_mt = mt.Tm_Wallace(Seq(row['original_base']))
+
+                original_base_mt = self.safe_tm_wallace(
+                    row.get("original_base", "")
+                )
+
                 original_base_mt_nan = 0
 
-            if row['edited_base'] == '-':
+            if row.get("edited_base", "") == "-":
+
                 edited_base_mt = 0
                 edited_base_mt_nan = 1
+
             else:
-                edited_base_mt = mt.Tm_Wallace(Seq(row['edited_base']))
+
+                edited_base_mt = self.safe_tm_wallace(
+                    row.get("edited_base", "")
+                )
+
                 edited_base_mt_nan = 0
 
             return pd.Series([
-                protospacermt, extensionmt, RTmt, RToverhangmt, PBSmt,
-                original_base_mt, edited_base_mt,
-                original_base_mt_nan, edited_base_mt_nan
+                protospacermt,
+                extensionmt,
+                RTmt,
+                RToverhangmt,
+                PBSmt,
+                original_base_mt,
+                edited_base_mt,
+                original_base_mt_nan,
+                edited_base_mt_nan
             ])
 
         tm_cols = [
-            'protospacermt', 'extensionmt', 'RTmt', 'RToverhangmt', 'PBSmt',
-            'original_base_mt', 'edited_base_mt',
-            'original_base_mt_nan', 'edited_base_mt_nan'
+            "protospacermt",
+            "extensionmt",
+            "RTmt",
+            "RToverhangmt",
+            "PBSmt",
+            "original_base_mt",
+            "edited_base_mt",
+            "original_base_mt_nan",
+            "edited_base_mt_nan"
         ]
-        df[tm_cols] = df.apply(compute_tm_wallace, axis=1)
-        
+
+        df[tm_cols] = df.apply(
+            compute_tm_wallace,
+            axis=1
+        )
+
         return df
 
 
+# =============================================================
+# Utility functions for sequence alignment
+# =============================================================
+
 def get_char(seq):
-    """split string int sequence of chars returned in pandas.Series"""
     chars = list(seq)
+
     return pd.Series(chars)
 
-def is_initial_eq_mutated(df):
-    check = (df['wide_initial_target'] == df['wide_mutated_target']).sum()
-    if check:
-        flag = True
-    else:
-        flag = False
-    print('% of wide_target_initial == wide_muated_target:', 100*check/df.shape[0])
-    return flag
 
-def is_contiguous(lst, max_gap_length=1):
-    forder_diff = np.diff(lst)
-    max_val = forder_diff.max()
-    min_val = forder_diff.min()
-    gap_info = np.unique(forder_diff, return_counts=True)
-    print('list of unique gaps:', gap_info[0])
-    print('list of unique gaps distribution:',gap_info[1])
-    print('max_gap:', max_val, 'min_gap:',min_val)
-    flag = True
-    try:
-        assert max_val == min_val == max_gap_length
-    except Exception as e:
-        flag = False
-    finally:
-        return flag
+def get_startend_pos(pos):
+
+    if isinstance(pos, list):
+        return [int(x) for x in pos]
+
+    if isinstance(pos, tuple):
+        return [int(x) for x in pos]
+
+    if isinstance(pos, np.ndarray):
+        return [int(x) for x in pos.tolist()]
+
+    if isinstance(pos, str):
+        return [
+            int(x.strip())
+            for x in pos.strip('[]').split(',')
+            if x.strip()
+        ]
+
+    raise TypeError(
+        f"Unsupported type for deepeditposition_lst: {type(pos)}"
+    )
+
+
+def parse_range(x):
+
+    if isinstance(x, list):
+        return [int(v) for v in x]
+
+    if isinstance(x, tuple):
+        return [int(v) for v in x]
+
+    if isinstance(x, np.ndarray):
+        return [int(v) for v in x.tolist()]
+
+    if isinstance(x, str):
+        return [
+            int(v.strip())
+            for v in x.strip('[]').split(',')
+            if v.strip()
+        ]
+
+    return [-1, -1]
+
+
+# =============================================================
+# Manual WT and MUT sequence alignment
+# =============================================================
 
 def align_wt_mut_seqs_manual(sdf):
 
@@ -335,91 +1649,99 @@ def align_wt_mut_seqs_manual(sdf):
         sdf = sdf.squeeze()
 
     correction_type = sdf['Correction_Type']
-    correction_len = sdf['Correction_Length']
-    # in case of {Insertion, Deletion}, we have only one starting position for these types of edits
-    # case of {Replacement}, we have list of edited positions
-    editpos_lst = get_startend_pos(sdf['deepeditposition_lst'])
-    ewindow_st = editpos_lst[0]
+
+    if (
+        'Correction_Length_effective' in sdf
+        and not pd.isna(sdf['Correction_Length_effective'])
+    ):
+
+        correction_len = int(
+            sdf['Correction_Length_effective']
+        )
+
+    else:
+
+        correction_len = int(
+            sdf['Correction_Length']
+        )
+
+    editpos_lst = get_startend_pos(
+        sdf['deepeditposition_lst']
+    )
+
+    ewindow_st = int(editpos_lst[0])
 
     if correction_type in {'Insertion', 'Deletion'}:
+
         sdf['Correction_Length_effective'] = correction_len
 
     elif correction_type == 'Replacement':
-        # we have multiple editing positions for this type of edit
-        sdf['Correction_Length_effective'] = len(editpos_lst)
-    
-    # df['edit_pos_range'] = df['deepeditposition_lst'].str.strip('[]').str.split(',')
-    # df['edit_pos_len'] = pd.Series([len(elm) for elm in df['edit_pos_range']])
 
-    w = sdf['wide_initial_target']
-    m = sdf['wide_mutated_target']
+        correction_len = len(editpos_lst)
 
-    # we just align when Insertion or Deletion occurs to save compute time
-    if correction_type  == 'Insertion':
-        w_repr = w[:ewindow_st] + '-'*correction_len + w[ewindow_st:]
-        if w[ewindow_st:] != m[ewindow_st+correction_len:]:
-            m_repr = m + '-'*correction_len 
+        sdf['Correction_Length_effective'] = correction_len
+
+    else:
+
+        raise ValueError(
+            f"Unknown Correction_Type: {correction_type}"
+        )
+
+    w = str(sdf['wide_initial_target']).upper()
+    m = str(sdf['wide_mutated_target']).upper()
+
+    # ---------------------------------------------------------
+    # Insertion
+    # ---------------------------------------------------------
+
+    if correction_type == 'Insertion':
+
+        w_repr = (
+            w[:ewindow_st]
+            + '-' * correction_len
+            + w[ewindow_st:]
+        )
+
+        if (
+            w[ewindow_st:]
+            != m[ewindow_st + correction_len:]
+        ):
+
+            m_repr = m + '-' * correction_len
+
         else:
+
             m_repr = m
+
+    # ---------------------------------------------------------
+    # Deletion
+    # ---------------------------------------------------------
+
     elif correction_type == 'Deletion':
-        m_repr = m[:ewindow_st] + '-'*correction_len + m[ewindow_st:]
-        if w[ewindow_st+correction_len:] != m[ewindow_st:]:
-            w_repr = w + '-'*correction_len
+
+        m_repr = (
+            m[:ewindow_st]
+            + '-' * correction_len
+            + m[ewindow_st:]
+        )
+
+        if (
+            w[ewindow_st + correction_len:]
+            != m[ewindow_st:]
+        ):
+
+            w_repr = w + '-' * correction_len
+
         else:
+
             w_repr = w
+
+    # ---------------------------------------------------------
+    # Replacement
+    # ---------------------------------------------------------
+
     else:
-        w_repr = w
-        m_repr = m
-    sdf['wide_initial_target_align'] = w_repr
-    sdf['wide_mutated_target_align'] = m_repr
-    return sdf
 
-def align_wt_mut_seqs(sdf):
-    
-    if isinstance(sdf, pd.DataFrame):
-        sdf = sdf.squeeze()
-
-    correction_type = sdf['Correction_Type']
-    correction_len = sdf['Correction_Length']
-    # in case of {Insertion, Deletion}, we have only one starting position for these types of edits
-    # case of {Replacement}, we have list of edited positions
-    editpos_lst = get_startend_pos(sdf['deepeditposition_lst'])
-    ewindow_st = editpos_lst[0]
-    
-    if correction_type in {'Insertion', 'Deletion'}:
-        match = 1
-        mismatch = -100
-        gap_open = -1.
-        gap_extend = -0.1
-        penalize_end_gaps = False
-        sdf['Correction_Length_effective'] = correction_len
-
-    elif correction_type == 'Replacement':
-        # we have multiple editing positions for this type of edit
-        match = 1
-        mismatch = 0
-        gap_open = -100
-        gap_extend = -100    
-        penalize_end_gaps = True
-        # effective number of changed bases
-        sdf['Correction_Length_effective'] = len(editpos_lst)
-
-        
-    w = sdf['wide_initial_target']
-    m = sdf['wide_mutated_target']
-    
-    # we just align when Insertion or Deletion occurs to save compute time
-    if correction_type in {'Insertion', 'Deletion'}:
-        alignments = pairwise2.align.globalms(w[ewindow_st:], m[ewindow_st:], 
-                                              match, mismatch, gap_open, gap_extend,
-                                              one_alignment_only=True,
-                                              penalize_end_gaps=penalize_end_gaps)
-
-
-        a,b,c=format_alignment(*alignments[0]).split('\n')[:-2]
-        w_repr = w[:ewindow_st]+a
-        m_repr = m[:ewindow_st]+c
-    else:
         w_repr = w
         m_repr = m
 
@@ -429,595 +1751,813 @@ def align_wt_mut_seqs(sdf):
     return sdf
 
 
+# =============================================================
+# Prime editing sequence processor
+# =============================================================
 
 class PESeqProcessor:
+
     def __init__(self):
-        """"""
-        # target columns used/needed while processing the dataframe
 
-        self.target_cols = ['seq_id',
-                             'wide_initial_target',
-                             'wide_mutated_target',
-                             'deepeditposition',
-                             'deepeditposition_lst', 
-                             'Correction_Type', 
-                             'Correction_Length',
-                             'protospacerlocation_only_initial', 
-                             'PBSlocation',
-                             'RT_initial_location',
-                             'RT_mutated_location']
-        
-    def align_seqs(self, df, init_seq_colname, mut_seq_colname):
-        # harmonize the representation of sequences to UPPERCASE
-        for colname in [init_seq_colname, mut_seq_colname]:
-            df[colname] = df[colname].str.upper()
-        # align sequences
-        #tqdm.pandas(desc='aligning sequences')
-        #a_df = df.groupby(by=['seq_id']).progress_apply(align_wt_mut_seqs_manual)
-        a_df = df.groupby(by=['seq_id']).apply(align_wt_mut_seqs_manual)
-        a_df.reset_index(inplace=True, drop=True)
-        r_df = pd.merge(left = df,
-                        right = a_df[['seq_id', 'wide_initial_target_align', 
-                                      'wide_mutated_target_align', 'Correction_Length_effective']],
-                        how='inner',
-                        left_on=['seq_id'],
-                        right_on=['seq_id'])
-        return r_df
-    
+        self.target_cols = [
+            'seq_id',
+            'wide_initial_target',
+            'wide_mutated_target',
+            'deepeditposition',
+            'deepeditposition_lst',
+            'Correction_Type',
+            'Correction_Length',
+            'Correction_Length_effective',
+            'protospacerlocation_only_initial',
+            'PBSlocation',
+            'RT_initial_location',
+            'RT_mutated_location'
+        ]
 
-    
-    def mark_annotations(self, df):
-        def parse_range(x):
-            if isinstance(x, list):
-                return x
-            elif isinstance(x, str):
-                return list(map(int, x.strip('[]').split(',')))
-            else:
-                return [-1, -1]
-
-        col_name_map = {'protospacerlocation_only_initial': 'Protos',
-                        'PBSlocation': 'PBS',
-                        'RT_initial_location':'RT_init',
-                        'RT_mutated_location':'RT_mut'}
+    def _prepare_input_df(self, df):
 
         df = df.copy()
-        num_seqs = df.shape[0]
 
-        tcols = ['protospacerlocation_only_initial', 
-                 'PBSlocation',
-                 'RT_initial_location',
-                 'RT_mutated_location']
-        # initial Insertion
-        # mutated Deletion
+        if 'Correction_Length_effective' not in df.columns:
 
-        #for colname in tqdm(tcols, total=len(tcols), desc='marking annotations'):
-        for colname in tcols:
+            df['Correction_Length_effective'] = (
+                df['Correction_Length']
+            )
+
+        return df
+
+    def align_seqs(
+        self,
+        df,
+        init_seq_colname,
+        mut_seq_colname
+    ):
+
+        df = df.copy()
+
+        for colname in [
+            init_seq_colname,
+            mut_seq_colname
+        ]:
+
+            df[colname] = (
+                df[colname].astype(str).str.upper()
+            )
+
+        tqdm.pandas(desc='aligning sequences')
+
+        a_df = (
+            df.groupby(by='seq_id')
+            .progress_apply(align_wt_mut_seqs_manual)
+        )
+
+        a_df.reset_index(inplace=True, drop=True)
+
+        df = df.drop(
+            columns=['Correction_Length_effective'],
+            errors='ignore'
+        )
+
+        r_df = pd.merge(
+            left=df,
+            right=a_df[
+                [
+                    'seq_id',
+                    'wide_initial_target_align',
+                    'wide_mutated_target_align',
+                    'Correction_Length_effective'
+                ]
+            ],
+            how='inner',
+            on='seq_id'
+        )
+
+        return r_df
+
+    def mark_annotations(self, df):
+
+        col_name_map = {
+            'protospacerlocation_only_initial': 'Protos',
+            'PBSlocation': 'PBS',
+            'RT_initial_location': 'RT_init',
+            'RT_mutated_location': 'RT_mut'
+        }
+
+        df = df.copy()
+
+        tcols = [
+            'protospacerlocation_only_initial',
+            'PBSlocation',
+            'RT_initial_location',
+            'RT_mutated_location'
+        ]
+
+        for colname in tqdm(
+            tcols,
+            total=len(tcols),
+            desc='marking annotations'
+        ):
 
             range_df = df[colname].apply(parse_range)
-            start_pos = range_df.apply(lambda x: x[0])
-            stop_pos =  range_df.apply(lambda x: x[-1])
+
+            start_pos = range_df.apply(
+                lambda x: int(x[0])
+            )
+
+            stop_pos = range_df.apply(
+                lambda x: int(x[-1])
+            )
 
             df[f'start_{col_name_map[colname]}'] = start_pos
+
             df[f'end_{col_name_map[colname]}'] = stop_pos
 
             flag = False
+
             if colname == 'RT_initial_location':
-                cond = df['Correction_Type'] == 'Insertion'
+
+                cond = (
+                    df['Correction_Type'] == 'Insertion'
+                )
+
                 flag = True
+
             elif colname == 'RT_mutated_location':
-                cond = df['Correction_Type'] == 'Deletion'
+
+                cond = (
+                    df['Correction_Type'] == 'Deletion'
+                )
+
                 flag = True
 
             if flag:
-                # adjusting the end of RT after alignment
-                df.loc[cond, f'end_{col_name_map[colname]}'] +=  df.loc[cond, 'Correction_Length']
 
-        # adjust the protospacer when the end position overlaps with Insertion cases in wide_initial_target
-        cond = (df['Correction_Type'] == 'Insertion') & (df['deepeditposition'] < df['end_Protos'])
-        df.loc[cond, f'end_Protos'] = df.loc[cond, f'end_Protos'] + df.loc[cond, 'Correction_Length']
+                df.loc[
+                    cond,
+                    f'end_{col_name_map[colname]}'
+                ] += (
+                    df.loc[
+                        cond,
+                        'Correction_Length_effective'
+                    ].astype(int)
+                )
 
-        # create the EWindow marking for - symbol
-        range_df = df['deepeditposition_lst'].apply(parse_range)
-        start_pos = range_df.apply(lambda x: x[0])
-        stop_pos =  range_df.apply(lambda x: x[-1])
+        cond = (
+            (df['Correction_Type'] == 'Insertion')
+            & (
+                df['deepeditposition'].astype(int)
+                < df['end_Protos']
+            )
+        )
+
+        df.loc[cond, 'end_Protos'] = (
+            df.loc[cond, 'end_Protos']
+            + df.loc[
+                cond,
+                'Correction_Length_effective'
+            ].astype(int)
+        )
+
+        range_df = df['deepeditposition_lst'].apply(
+            parse_range
+        )
+
+        start_pos = range_df.apply(
+            lambda x: int(x[0])
+        )
+
+        stop_pos = range_df.apply(
+            lambda x: int(x[-1])
+        )
+
         for seq_type in ('init', 'mut'):
+
             df[f'start_EWindow_{seq_type}'] = start_pos
             df[f'end_EWindow_{seq_type}'] = stop_pos
 
             if seq_type == 'init':
-                cond = df['Correction_Type'] == 'Insertion'
-            elif seq_type == 'mut':
-                cond = df['Correction_Type'] == 'Deletion'
 
-            df.loc[cond,f'end_EWindow_{seq_type}'] += df.loc[cond, 'Correction_Length']
-            df.loc[~cond, f'end_EWindow_{seq_type}'] = df.loc[~cond, f'start_EWindow_{seq_type}']
+                cond = (
+                    df['Correction_Type'] == 'Insertion'
+                )
+
+            else:
+
+                cond = (
+                    df['Correction_Type'] == 'Deletion'
+                )
+
+            df.loc[
+                cond,
+                f'end_EWindow_{seq_type}'
+            ] += (
+                df.loc[
+                    cond,
+                    'Correction_Length_effective'
+                ].astype(int)
+            )
+
+            df.loc[
+                ~cond,
+                f'end_EWindow_{seq_type}'
+            ] = (
+                df.loc[
+                    ~cond,
+                    f'start_EWindow_{seq_type}'
+                ]
+            )
 
         df['start_EWindow_Protos'] = df['end_Protos']
         df['end_EWindow_Protos'] = df['end_Protos']
 
-        cond = (df['Correction_Type'] == 'Insertion') & (df['deepeditposition'] < df['end_Protos'])
-        df.loc[cond, 'start_EWindow_Protos'] = df.loc[cond, 'deepeditposition']
-        df.loc[cond, 'end_EWindow_Protos'] = df.loc[cond, f'start_EWindow_Protos'] + df.loc[cond, 'Correction_Length']
+        cond = (
+            (df['Correction_Type'] == 'Insertion')
+            & (
+                df['deepeditposition'].astype(int)
+                < df['end_Protos']
+            )
+        )
 
-        return df 
- 
+        df.loc[
+            cond,
+            'start_EWindow_Protos'
+        ] = (
+            df.loc[
+                cond,
+                'deepeditposition'
+            ].astype(int)
+        )
 
-    def add_seq_annotations(self, data_df, num_cols, align_symbol):
-        """
+        df.loc[
+            cond,
+            'end_EWindow_Protos'
+        ] = (
+            df.loc[cond, 'start_EWindow_Protos']
+            + df.loc[
+                cond,
+                'Correction_Length_effective'
+            ].astype(int)
+        )
 
-        Args:
-            proc_seq_df: pandas.DataFrame returned from :func:`self.process_perbase_df`
-            data_df: pandas.DataFrame (dataset dataframe)
-            num_cols: int, number of columns from identified nucleotides
-            seq_type: string, in {initial, mutated}
-        """
+        return df
+
+    def add_seq_annotations(
+        self,
+        data_df,
+        num_cols,
+        align_symbol
+    ):
+
         data_df = data_df.copy()
+
         num_seqs = data_df.shape[0]
 
-        tcolnames = ['Protos', 'PBS', 'RT_init', 'RT_mut']
+        tcolnames = [
+            'Protos',
+            'PBS',
+            'RT_init',
+            'RT_mut'
+        ]
 
-        #for colname in tqdm(tcolnames, total=len(tcolnames), desc='creating annotation matrices'):
-        for colname in tcolnames:
+        for colname in tqdm(
+            tcolnames,
+            total=len(tcolnames),
+            desc='creating annotation matrices'
+        ):
 
-            start_pos = data_df[f'start_{colname}']
-            stop_pos =  data_df[f'end_{colname}']
-            arr = np.full((num_seqs, num_cols), 0)
+            start_pos = (
+                data_df[f'start_{colname}'].astype(int)
+            )
 
-            if colname in {'RT_init', 'RT_mut', 'Protos'}:
+            stop_pos = (
+                data_df[f'end_{colname}'].astype(int)
+            )
+
+            arr = np.full(
+                (num_seqs, num_cols),
+                0
+            )
+
+            if colname in {
+                'RT_init',
+                'RT_mut',
+                'Protos'
+            }:
+
                 if colname == 'Protos':
-                    suffix = 'Protos'
-                else:
-                    suffix = colname.split('_')[-1] # init or mut
-                start_ewindow = data_df[f'start_EWindow_{suffix}']
-                stop_ewindow  = data_df[f'end_EWindow_{suffix}']
 
-                #for i in tqdm(range(num_seqs), total=num_seqs, desc=f'adding annotation for {colname}'):
-                for i in range(num_seqs) : 
-                    r = start_pos[i]
-                    c = stop_pos[i]
-                    e = start_ewindow[i]
-                    s = stop_ewindow[i]
+                    suffix = 'Protos'
+
+                else:
+
+                    suffix = colname.split('_')[-1]
+
+                start_ewindow = (
+                    data_df[
+                        f'start_EWindow_{suffix}'
+                    ].astype(int)
+                )
+
+                stop_ewindow = (
+                    data_df[
+                        f'end_EWindow_{suffix}'
+                    ].astype(int)
+                )
+
+                for i in tqdm(
+                    range(num_seqs),
+                    total=num_seqs,
+                    desc=f'adding annotation for {colname}'
+                ):
+
+                    r = int(start_pos.iloc[i])
+                    c = int(stop_pos.iloc[i])
+
+                    e = int(start_ewindow.iloc[i])
+                    s = int(stop_ewindow.iloc[i])
+
                     arr[i, r:e] = 1
                     arr[i, e:s] = align_symbol
                     arr[i, s:c] = 1
-            else:
-                #for i in tqdm(range(num_seqs), total=num_seqs, desc=f'adding annotation for {colname}'):
-                for i in range(num_seqs):
-                    r = start_pos[i]
-                    c = stop_pos[i]
-                    arr[i, r:c] = 1
-            arr_df = pd.DataFrame(arr)
-            arr_df.columns = [f'{colname}{i}' for i in range(0, num_cols)]
-            data_df = pd.concat([data_df, arr_df], axis=1)
 
-        # in this setup end_RT_mut == end_RT_init
+            else:
+
+                for i in tqdm(
+                    range(num_seqs),
+                    total=num_seqs,
+                    desc=f'adding annotation for {colname}'
+                ):
+
+                    r = int(start_pos.iloc[i])
+                    c = int(stop_pos.iloc[i])
+
+                    arr[i, r:c] = 1
+
+            arr_df = pd.DataFrame(arr)
+
+            arr_df.columns = [
+                f'{colname}{i}'
+                for i in range(0, num_cols)
+            ]
+
+            data_df = pd.concat(
+                [data_df, arr_df],
+                axis=1
+            )
+
         data_df['start_seq'] = data_df['start_Protos']
+
         data_df['end_seq'] = data_df['end_RT_mut']
 
         return data_df
-    
+
     def split_matrices(self, df, num_cols):
+
         tcolnames = []
-        for colname in ['Protos', 'PBS', 'RT_init']:
-            tcolnames += [f'{colname}{i}' for i in range(0, num_cols)]
-        for colname in ['Protos', 'PBS', 'RT_init', 'seq']:
+
+        for colname in [
+            'Protos',
+            'PBS',
+            'RT_init'
+        ]:
+
+            tcolnames += [
+                f'{colname}{i}'
+                for i in range(0, num_cols)
+            ]
+
+        for colname in [
+            'Protos',
+            'PBS',
+            'RT_init',
+            'seq'
+        ]:
+
             for prefix in ['start', 'end']:
-                tcolnames += [f'{prefix}_{colname}']
+
+                tcolnames += [
+                    f'{prefix}_{colname}'
+                ]
+
         proc_init_df = df[tcolnames]
-            
+
         tcolnames = []
-        for colname in ['PBS', 'RT_mut']:
-            tcolnames += [f'{colname}{i}' for i in range(0, num_cols)]
-        for colname in ['PBS', 'RT_mut', 'seq']:
+
+        for colname in [
+            'PBS',
+            'RT_mut'
+        ]:
+
+            tcolnames += [
+                f'{colname}{i}'
+                for i in range(0, num_cols)
+            ]
+
+        for colname in [
+            'PBS',
+            'RT_mut',
+            'seq'
+        ]:
+
             for prefix in ['start', 'end']:
-                tcolnames += [f'{prefix}_{colname}']
+
+                tcolnames += [
+                    f'{prefix}_{colname}'
+                ]
+
         proc_mut_df = df[tcolnames]
+
         return proc_init_df, proc_mut_df
 
-    def process_init_mut_seq_visual(self, df, init_seq_colname, mut_seq_colname, align_symbol=2):
-        """
-        
-        Args:
-            df: pandas.DataFrame (dataset dataframe)
-            init_seq_colname: string, column name of initial target sequence
-            mut_seq_colname: string, column name of mutated target sequence
+    def process_init_mut_seq_visual(
+        self,
+        df,
+        init_seq_colname,
+        mut_seq_colname,
+        align_symbol=2
+    ):
 
-        """
+        df = self._prepare_input_df(df)
+
         tdf = df[self.target_cols].copy()
-        # this adds wide_initial_target_align and wide_mutated_target_align columns
-        tdf = self.align_seqs(tdf, init_seq_colname, mut_seq_colname)
-        # adds marking start and end of Protos, PBS, RT_init, RT_mut, and EWindows
+
+        tdf = self.align_seqs(
+            tdf,
+            init_seq_colname,
+            mut_seq_colname
+        )
+
         tdf = self.mark_annotations(tdf)
-        # get maximum length of sequence
-        # note since we align both sequences, we should have equal max length
-        max_num_cols =  tdf[f'{init_seq_colname}_align'].str.len().max()
-        # adds annotation columns Protos0 .. ProtosMaxNum, PBS0 .. PBSMaxNum, RT_init0 .. RT_initMaxNum, RT_mut0 .. RT_mutMaxNum,
-        tdf = self.add_seq_annotations(tdf, max_num_cols, align_symbol)
+
+        max_num_cols = (
+            tdf[
+                f'{init_seq_colname}_align'
+            ].str.len().max()
+        )
+
+        tdf = self.add_seq_annotations(
+            tdf,
+            max_num_cols,
+            align_symbol
+        )
+
         return tdf
 
-    def process_init_mut_seqs(self, df, init_seq_colname, mut_seq_colname, align_symbol=2):
-        """
-        
-        Args:
-            df: pandas.DataFrame (dataset dataframe)
-            init_seq_colname: string, column name of initial target sequence
-            mut_seq_colname: string, column name of mutated target sequence
+    def process_init_mut_seqs(
+        self,
+        df,
+        init_seq_colname,
+        mut_seq_colname,
+        align_symbol=2
+    ):
 
-        """
         seqid_colname = 'seq_id'
+
+        df = self._prepare_input_df(df)
+
         tdf = df[self.target_cols].copy()
-        # this adds wide_initial_target_align and wide_mutated_target_align columns
-        tdf = self.align_seqs(tdf, init_seq_colname, mut_seq_colname)
-        # adds marking start and end of Protos, PBS, RT_init, RT_mut, and EWindows
+
+        tdf = self.align_seqs(
+            tdf,
+            init_seq_colname,
+            mut_seq_colname
+        )
+
         tdf = self.mark_annotations(tdf)
-        # get maximum length of sequence
-        # note since we align both sequences, we should have equal max length
-        max_num_cols =  tdf[f'{init_seq_colname}_align'].str.len().max()
-        # adds annotation columns Protos0 .. ProtosMaxNum, PBS0 .. PBSMaxNum, RT_init0 .. RT_initMaxNum, RT_mut0 .. RT_mutMaxNum,
-        tdf = self.add_seq_annotations(tdf, max_num_cols, align_symbol)
-        proc_init_df, proc_mut_df = self.split_matrices(tdf, max_num_cols)
 
-        #tqdm._instances.clear()
-        #pbar = tqdm(total=4)
-        # adds the letter and encoding of the letter columns i.e. B0 .. BMaxNum, L0 .. LMaxNum, 
-        init_df, num_init_cols = self.process_perbase_df(tdf, seqid_colname, f'{init_seq_colname}_align')
-        #pbar.update(1)
-        mut_df, num_mut_cols = self.process_perbase_df(tdf, seqid_colname, f'{mut_seq_colname}_align')
-        #pbar.update(2)
-        proc_seq_init_df = pd.concat([proc_init_df, init_df], axis=1)
-        #pbar.update(3)
-        proc_seq_mut_df = pd.concat([proc_mut_df, mut_df], axis=1)
-        #pbar.update(4)
-        #pbar.close()
+        max_num_cols = (
+            tdf[
+                f'{init_seq_colname}_align'
+            ].str.len().max()
+        )
+
+        tdf = self.add_seq_annotations(
+            tdf,
+            max_num_cols,
+            align_symbol
+        )
+
+        proc_init_df, proc_mut_df = self.split_matrices(
+            tdf,
+            max_num_cols
+        )
+
+        tqdm._instances.clear()
+
+        pbar = tqdm(total=4)
+
+        init_df, num_init_cols = self.process_perbase_df(
+            tdf,
+            seqid_colname,
+            f'{init_seq_colname}_align'
+        )
+
+        pbar.update(1)
+
+        mut_df, num_mut_cols = self.process_perbase_df(
+            tdf,
+            seqid_colname,
+            f'{mut_seq_colname}_align'
+        )
+
+        pbar.update(2)
+
+        proc_seq_init_df = pd.concat(
+            [proc_init_df, init_df],
+            axis=1
+        )
+
+        pbar.update(3)
+
+        proc_seq_mut_df = pd.concat(
+            [proc_mut_df, mut_df],
+            axis=1
+        )
+
+        pbar.update(4)
+
+        pbar.close()
+
         self.validate_df(proc_seq_init_df)
-        self.validate_df(proc_seq_mut_df)  
+        self.validate_df(proc_seq_mut_df)
 
-        return tdf, proc_seq_init_df, num_init_cols,  proc_seq_mut_df, num_mut_cols
-    
-        
-    def process_perbase_df(self, df, seqid_colname, seq_colname):
-        """cleans a data frame representing sequences and their edit info obtained from crispr experiment
-        
-        Args:
-            df: pandas.DataFrame (dataset dataframe)
-            target_cols: list of column names we need to keep
-            seq_colname: string, column name of the target sequence (wild-type or mutated)
-                    
-        """
-        #pbar = tqdm(total=4)
+        return (
+            tdf,
+            proc_seq_init_df,
+            num_init_cols,
+            proc_seq_mut_df,
+            num_mut_cols
+        )
+
+    def process_perbase_df(
+        self,
+        df,
+        seqid_colname,
+        seq_colname
+    ):
+
+        pbar = tqdm(total=4)
 
         baseseq_df = df[seq_colname].apply(get_char)
+
         num_cols = baseseq_df.shape[1]
-        baseseq_df.columns = [f'B{i}' for  i in range(0, num_cols)]
-        #pbar.update(2)
+
+        baseseq_df.columns = [
+            f'B{i}'
+            for i in range(0, num_cols)
+        ]
+
+        pbar.update(2)
 
         baseseq_letters_df = baseseq_df.copy()
-        baseseq_letters_df.columns = [f'L{i}' for  i in range(0, num_cols)]
-        # replace base letters with numbers
-        baseseq_df.replace(['A', 'C', 'T', 'G', '-', 'N'], [0,1,2,3,4,5], inplace=True)
-        
-        # replace Na in case of unequal length sequences
-        baseseq_df = baseseq_df.fillna(5)
-        baseseq_letters_df = baseseq_letters_df.fillna('N')
-        #pbar.update(3)
 
-        base_df = pd.concat([df[[seqid_colname, seq_colname]],
-                            baseseq_letters_df,
-                            baseseq_df], axis=1)
-        base_df.reset_index(inplace=True, drop=True)
-        #pbar.update(4)
-        #pbar.close()
+        baseseq_letters_df.columns = [
+            f'L{i}'
+            for i in range(0, num_cols)
+        ]
+
+        baseseq_df.replace(
+            ['A', 'C', 'T', 'G', '-', 'N'],
+            [0, 1, 2, 3, 4, 5],
+            inplace=True
+        )
+
+        baseseq_df = baseseq_df.fillna(5)
+
+        baseseq_letters_df = (
+            baseseq_letters_df.fillna('N')
+        )
+
+        pbar.update(3)
+
+        base_df = pd.concat(
+            [
+                df[[seqid_colname, seq_colname]],
+                baseseq_letters_df,
+                baseseq_df
+            ],
+            axis=1
+        )
+
+        base_df.reset_index(
+            inplace=True,
+            drop=True
+        )
+
+        pbar.update(4)
+
+        pbar.close()
+
         return base_df, num_cols
-    
-      
+
     def validate_df(self, df):
+
         assert df.isna().any().sum() == 0
 
-def get_startend_pos(pos):
-    if isinstance(pos, list):
-        return pos
-    elif isinstance(pos, str):
-        try:
-            return [int(elm.strip()) for elm in pos.strip('[]').split(',') if elm.strip()]
-        except ValueError:
-            raise ValueError(f"Invalid string format for deepeditposition_lst: {pos}")
-    else:
-        raise TypeError(f"Unsupported type for deepeditposition_lst: {type(pos)}")
 
-
-
-class Viz_PESeqs:
-
-    html_colors = {'blue':' #aed6f1',
-                   'red':' #f5b7b1',
-                   'green':' #a3e4d7',
-                   'yellow':' #f9e79f',
-                   'violet':'#d7bde2',
-                   'brown_sugar':'#B47955',
-                   'tan':'#DBB68F',
-                   'tangerine':'#F19455',
-                   'grey':'#BEBEBE'}
-    
-    codes = {'A':'@', 'C':'!', 'T':'#', 'G':'_', 'init':'~', 'mut':'%', 'ewindow':'§', 'prob':'`', '-':'/'}
-    
-    nucl_colrmap = {'A':'red',
-                    'C':'yellow',
-                    'T':'blue',
-                    'G':'green',
-                    '-':'grey',
-                    'init':'violet',
-                    'mut':'brown_sugar',
-                    'ewindow':'tan',
-                    'prob':'tangerine'}
-    lower_thr = 0
-    upper_thr = 99
-    
-    def __init__(self):
-        pass
-
-    @classmethod
-    def viz_align_initmut_seq(clss, data_df, seqid, wsize=0, return_type='html'):
-        """
-        Args:
-            data_df: dataset df 
-            seqid: string, sequence id
-            wsize: int, number of characters to include beyond the end of max([RT_initial, RT_mutated])
-            return_type: string, default `html`
-        """
-        seqproc = PESeqProcessor()
-        seqid_colname = 'seq_id'
-        tdf = data_df.loc[data_df[seqid_colname] == seqid].copy()
-        tdf = seqproc.process_init_mut_seq_visual(tdf, 'wide_initial_target', 'wide_mutated_target', align_symbol=2)
-        return clss.viz_align_initmut_seq_precomputed(tdf, seqid, wsize=wsize, return_type=return_type)
-        
-    @classmethod
-    def viz_align_initmut_seq_precomputed(clss, data_df, seqid, wsize=0, return_type='html'):
-        """
-        Args:
-            data_df: dataset df 
-            seqid: string, sequence id
-            wsize: int, number of characters to include beyond the end of max([RT_initial, RT_mutated])
-            return_type: string, default `html`
-        """
-        
-        lower_thr = clss.lower_thr
-        upper_thr = clss.upper_thr
-        codes = clss.codes
-
-        seqid_colname = 'seq_id'
-        # squeeze turns pd.DataFrame. into pd.Series
-        c_seq_datadf = data_df.loc[data_df[seqid_colname] == seqid].squeeze() 
-        max_num_cols = len(c_seq_datadf['wide_initial_target_align'])
-        print('max_num_cols:', max_num_cols)
-        
-        st_rt_mut, end_rt_mut = c_seq_datadf['start_RT_mut'],  c_seq_datadf['end_RT_mut']
-        st_rt_wt, end_rt_wt = c_seq_datadf['start_RT_init'],  c_seq_datadf['end_RT_init']
-        st_pbs, end_pbs = c_seq_datadf['start_PBS'],  c_seq_datadf['end_PBS']
-        st_proto, end_proto =  c_seq_datadf['start_Protos'],  c_seq_datadf['end_Protos']
-        annot_dict = {'Protos':(st_proto, end_proto),
-                      'PBS':(st_pbs, end_pbs),
-                      'RT_init':(st_rt_wt, end_rt_wt),
-                      'RT_mut':(st_rt_mut, end_rt_mut)}
-        print('annot_dict:',annot_dict)
-        
-        end_annot_seq = max([end_rt_mut, end_rt_wt])
-        st_annot_seq =  st_proto
-        print('end_annot_seq:', end_annot_seq)
-        print('st_annot_seq:', st_annot_seq)
-
-
-        max_upper_thr = np.min([st_annot_seq+upper_thr, end_annot_seq + wsize, max_num_cols])
-        st_seq = np.clip(st_annot_seq - wsize, a_min=lower_thr, a_max=max_upper_thr)
-        end_seq = np.clip(end_annot_seq + wsize, a_min=lower_thr, a_max=max_upper_thr)
-        print('st_seq:', st_seq)
-        print('end_seq:', end_seq)
-        
-        
-        # align both sequences
-        w_repr, m_repr = c_seq_datadf['wide_initial_target_align'],  c_seq_datadf['wide_mutated_target_align']
-
-        
-        tb = PrettyTable()
-        tb.field_names = [f'Seq. ID:\n{seqid}'] + [f'{i}' for i in range(st_seq, end_seq)]
-        
-        # initial sequence information
-        # Protos
-        # PBS
-        # RT
-        # wide_initial_target
-        if 'y' in c_seq_datadf:
-            score = c_seq_datadf['y']
-        else:
-            score = None
-
-        correction_type = c_seq_datadf['Correction_Type']
-        correction_len = int(c_seq_datadf['Correction_Length'])
-        editpos_lst = get_startend_pos(c_seq_datadf['deepeditposition_lst'])
-
-        ewindow_st = editpos_lst[0]
-        ewindow_end = end_seq
-        print('ewindow_st:',ewindow_st)
-        print('ewindow_end:', ewindow_end)
-
-        
-        if correction_type in {'Insertion', 'Deletion'}:
-            ewindow_str_lst = [f'Editing: {correction_type}']
-            tmp = ['' for elm in range(st_seq, ewindow_end)]
-            offset = ewindow_st
-            for i in range(correction_len):
-                tmp[i+offset] = f"{codes['ewindow']}*"
-            ewindow_str_lst += tmp
-  
-        elif correction_type == 'Replacement':
-            ewindow_str_lst = [f'Editing: {correction_type}']
-            tmp = ['' for elm in range(st_seq, ewindow_end)]
-            for pos in editpos_lst:
-                tmp[pos] = f"{codes['ewindow']}*"
-            ewindow_str_lst += tmp
-                
-        # add annotations
-        for colname in ('Protos', 'PBS', 'RT_init'):
-            vals = c_seq_datadf[[f'{colname}{i}' for i in range(st_seq, end_seq)]].values
-            print(vals)
-            annot_lst = [f'{colname}']
-            cl_lst = []
-            for annot in vals:
-                if annot == 0:
-                    cl_lst += [' ']
-                else:
-                    cl_lst += [f"{codes['init']}{annot}"]
-            annot_lst += cl_lst
-            tb.add_row(annot_lst)
-
-        if correction_type == 'Deletion':
-            tb.add_row(ewindow_str_lst)
-            
-        wide_init_target = w_repr
-        # print(w_repr, len(w_repr))
-        # print(m_repr, len(m_repr))
-        # print(st_seq, end_seq)
-        init_target_str_lst = ['Initial sequence'] + [f'{codes[nucl]}{nucl}' for nucl in wide_init_target[st_seq:end_seq]]
-        # print(init_target_str_lst, len(init_target_str_lst))
-        tb.add_row(init_target_str_lst)
-        
-        # mutated sequence information
-        # wide_mutated_target
-        # PBS
-        # RT
-        
-        end_mut_seq = end_seq
-        wide_mut_target = m_repr
-        if score is not None:
-            mut_target_str_lst = ['{}Mutated sequence\n Prob. edit={:.3f}'.format(codes['prob'], score)] + \
-                                [f'{codes[nucl]}{nucl}' for nucl in wide_mut_target[st_seq:end_seq]]
-        else:
-            mut_target_str_lst = ['{}Mutated sequence\n'.format(codes['prob'])] + \
-                                 [f'{codes[nucl]}{nucl}' for nucl in wide_mut_target[st_seq:end_seq]] 
-        
-        tb.add_row(mut_target_str_lst)
-        
-        if correction_type in {'Insertion', 'Replacement'}:
-            tb.add_row(ewindow_str_lst)
-            
-        for colname in ('PBS', 'RT_mut'):
-
-            vals = c_seq_datadf[[f'{colname}{i}' for i in range(st_seq, end_seq)]].values
-
-            print(vals)
-            annot_lst = [f'{colname}']
-            cl_lst = []
-            for annot in vals:
-
-                if annot == 0:
-                    cl_lst += [' ']
-                else:
-                    cl_lst += [f"{codes['mut']}{annot}"]
-            annot_lst += cl_lst
-            tb.add_row(annot_lst)
-
-
-        if return_type == 'html':
-            return clss._format_html_table(tb.get_html_string())
-        else: # default string
-            return tb.get_string()
-
-
-    @classmethod
-    def _format_html_table(clss, html_str):
-        html_colors = clss.html_colors
-        codes = clss.codes
-        nucl_colrmap = clss.nucl_colrmap
-        for nucl in codes:
-            ctext = codes[nucl]
-            color = html_colors[nucl_colrmap[nucl]]
-            html_str = re.sub(f'<td>{ctext}', '<td bgcolor="{}">'.format(color), html_str)
-        return html_str
-
-class PEVizFile:
-    def __init__(self, resc_pth):
-        # resc_pth: viz resources folder path
-        # it contains 'header.txt',  'jupcellstyle.css', 'begin.txt', and 'end.txt'
-        self.resc_pth = resc_pth
-    def create(self, tablehtml, dest_pth, fname):
-        resc_pth = self.resc_pth
-        ls = []
-        for ftname in ('header.txt',  'jupcellstyle.css', 'begin.txt'):
-            with open(os.path.join(resc_pth, ftname), mode='r') as f:
-                ls.extend(f.readlines())
-        ls.append(tablehtml)
-        with open(os.path.join(resc_pth, 'end.txt'), mode='r') as f:
-            ls.extend(f.readlines())
-        content = "".join(ls)
-        with open(os.path.join(dest_pth, f'{fname}.html'), mode='w') as f:
-            f.write(content)
+# =============================================================
+# DataFrame validation
+# =============================================================
 
 def validate_df(df):
-    print('number of NA:', df.isna().any().sum())
 
-def check_editing_alignment_correctness(df, correction_len_colname='Correction_Length'):
+    print(
+        'number of NA:',
+        df.isna().any().sum()
+    )
+
+
+# =============================================================
+# Editing alignment validation
+# =============================================================
+
+def check_editing_alignment_correctness(
+    df,
+    correction_len_colname="Correction_Length_effective",
+    strict=False
+):
+
     viol_seqs = []
-    #for gr_id, gr in tqdm(df.groupby(by=['seq_id'])):
-    for gr_id, gr in df.groupby(by=['seq_id']):
+
+    for gr_id, gr in tqdm(df.groupby("seq_id")):
+
         sdf = gr.squeeze()
-        correction_type = sdf['Correction_Type']
-        correction_len =  sdf[correction_len_colname]
-        indx_positions = get_startend_pos(sdf['deepeditposition_lst'])
-        indx_pos = indx_positions[0]
-        
-            
-        w_repr = sdf['wide_initial_target_align']
-        m_repr = sdf['wide_mutated_target_align']
-        
+
+        correction_type = sdf["Correction_Type"]
+
+        correction_len = int(
+            sdf[correction_len_colname]
+        )
+
+        indx_positions = get_startend_pos(
+            sdf["deepeditposition_lst"]
+        )
+
+        indx_pos = int(indx_positions[0])
+
+        w_repr = sdf["wide_initial_target_align"]
+        m_repr = sdf["wide_mutated_target_align"]
+
         try:
-            # assert that the sequences are equivalent before reaching the editing position
-            note = 'edit_position'
-            assert w_repr[:indx_pos] == m_repr[:indx_pos]
 
-            if correction_type == 'Insertion':
-                # XXXXX-----XXXXXXXXX------
-                # XXXXXIIIIIXXXXXXXXX------
-                padding_str = w_repr[indx_pos:indx_pos+correction_len]
-                note = 'correction_len'
-                assert set(padding_str) == {'-'}
+            # =================================================
+            # Check aligned sequence lengths
+            # =================================================
 
-                assert w_repr[indx_pos+correction_len:len(w_repr)-correction_len] == m_repr[indx_pos+correction_len:len(m_repr)-correction_len]
+            note = "same_length"
 
-            elif correction_type == 'Deletion':
-                # XXXXXIIIIIXXXXXXXXX------
-                # XXXXX-----XXXXXXXXX------
-                padding_str = m_repr[indx_pos:indx_pos+correction_len]
-                note = 'correction_len'
-                assert set(padding_str) == {'-'}
+            assert len(w_repr) == len(m_repr)
 
-                assert m_repr[indx_pos+correction_len:len(m_repr)-correction_len] == w_repr[indx_pos+correction_len:len(w_repr)-correction_len]
+            # =================================================
+            # Check upstream sequence identity
+            # =================================================
 
-            elif correction_type == 'Replacement':
-                # XXXXXRRXXRXXXXXX
-                # XXXXXXXXXXXXXXXX
-                note = 'correction_len'
-                assert len(indx_positions) == correction_len 
+            note = "edit_position"
+
+            assert (
+                w_repr[:indx_pos]
+                == m_repr[:indx_pos]
+            )
+
+            # =================================================
+            # Insertion and deletion
+            # =================================================
+
+            if correction_type in {
+                "Insertion",
+                "Deletion"
+            }:
+
+                if correction_type == "Insertion":
+
+                    gap_seq = w_repr
+                    other_seq = m_repr
+
+                else:
+
+                    gap_seq = m_repr
+                    other_seq = w_repr
+
+                # Check the intended alignment gap
+
+                note = "correction_len"
+
+                padding_str = gap_seq[
+                    indx_pos:
+                    indx_pos + correction_len
+                ]
+
+                assert (
+                    padding_str
+                    == "-" * correction_len
+                )
+
+                # Determine downstream comparison boundary
+
+                downstream_start = (
+                    indx_pos + correction_len
+                )
+
+                if strict:
+
+                    # Check the entire downstream sequence
+
+                    downstream_end = None
+
+                    # No additional alignment gaps allowed
+
+                    note = "unexpected_gaps"
+
+                    assert (
+                        gap_seq.count("-")
+                        == correction_len
+                    )
+
+                    assert "-" not in other_seq
+
+                else:
+
+                    # Original behavior for fixed-length targets
+
+                    downstream_end = (
+                        len(w_repr) - correction_len
+                    )
+
+                # Check downstream sequence identity
+
+                note = "downstream_mismatch"
+
+                assert (
+                    w_repr[
+                        downstream_start:
+                        downstream_end
+                    ]
+                    ==
+                    m_repr[
+                        downstream_start:
+                        downstream_end
+                    ]
+                )
+
+            # =================================================
+            # Replacement
+            # =================================================
+
+            elif correction_type == "Replacement":
+
+                note = "correction_len"
+
+                assert (
+                    len(indx_positions)
+                    == correction_len
+                )
+
                 pos_set = set(indx_positions)
-                for i in range(len(w_repr)):
-                    if i in pos_set:
-                        note = 'edit_pos_!='
-                        assert w_repr[i]!=m_repr[i]
-                        
-                    else:
-                        note = 'edit_pos_=='
-                        assert w_repr[i]==m_repr[i]
-                        
-            else:
-                print('we should not be here')
-        except Exception as e:
-#             print(e)
-#             print(gr_id, correction_type)
-            viol_seqs.append((gr_id, correction_type, correction_len, note))
-#             viol_seqs.append(gr)
-#     viol_seqs_df = pd.concat(viol_seqs, ignore_index=True)
-    if len(viol_seqs):
-        viol_seqs_df = pd.DataFrame(viol_seqs)
-        viol_seqs_df.columns = ['seq_id', 'correction_type', 'correction_len', 'issue']
-    else:
-        viol_seqs_df = []
-    return viol_seqs_df
 
+                for i in range(len(w_repr)):
+
+                    if i in pos_set:
+
+                        note = "edit_pos_!="
+
+                        assert (
+                            w_repr[i] != m_repr[i]
+                        )
+
+                    else:
+
+                        note = "edit_pos_=="
+
+                        assert (
+                            w_repr[i] == m_repr[i]
+                        )
+
+            else:
+
+                note = "unknown_correction_type"
+
+                raise ValueError(
+                    f"Unknown Correction_Type: "
+                    f"{correction_type}"
+                )
+
+        except Exception:
+
+            viol_seqs.append((
+                gr_id,
+                correction_type,
+                correction_len,
+                note
+            ))
+
+    viol_seqs_df = pd.DataFrame(
+        viol_seqs,
+        columns=[
+            "seq_id",
+            "correction_type",
+            "correction_len",
+            "issue"
+        ]
+    )
+
+    return viol_seqs_df

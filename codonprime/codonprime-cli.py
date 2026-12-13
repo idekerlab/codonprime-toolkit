@@ -167,8 +167,8 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
                     help="""To save computation time, candidate pegRNA designs that
                     are highly unlikely to score well are triaged before evaluation
                     by the transformer model. Higher values will discard more guides.
-                    At the default value, discarded guides have a 2.5%% chance of 
-                    showing an actual editing efficiency greater than 5%%. Lower
+                    The legacy SVR triage model is retained; its performance has
+                    not yet been revalidated with the CodonPrimeTX workflow. Lower
                     values of this parameter will result in longer computation times.
                     Negative values of the parameter will remove this pre-triage step
                     entirely, but whatever time savings result from removing the step
@@ -265,9 +265,9 @@ for sp in [ap_direct,ap_maf,ap_tabular,ap_clinvar,ap_cos,ap_imports] :
 
 
     adv.add_argument('--model_root_dir', action='store',
-                    help="""Directory where trained models in run#/ folders exist.""",
+                    help="""Directory containing CodonPrimeTX run_0 through run_4 and ClinVar_scaler.pkl.""",
                     default=os.path.abspath(
-                        os.path.join(os.path.split(codonprime.__file__)[0],'../trained_models/exp_2025-11-20_23-00-00/train_val',)
+                        os.path.join(os.path.split(codonprime.__file__)[0],'../trained_models/CodonPrimeTX/train_val',)
                         )
                     )
     adv.add_argument('--debug',action='store_true',help='Set debug mode for logging.')
@@ -298,7 +298,8 @@ _triage_feature_columns=[
 
 _summary_feature_columns=[
         'AA_reference','seq_id','pred_AAedit','sgRNA','PBS','RTT','Scaffold_Optimized',
-        'pegRNA','pam_disrupted'
+        'pegRNA','pam_disrupted',
+        'pred_CodonPrimeTX_mean','pred_CodonPrimeTX_std'
         ]
 
 
@@ -392,12 +393,8 @@ def model_input_handler(batchsequencedf,fQ,chunksize,nicking,loglevel,flexout_re
 
     locallogger.debug('finished inputs')
 
-from codonprime.predict_outcome import CodonPrimeModel
-from codonprime.utilities import get_device
-
 def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapath="") : 
 
-    import uuid
     locallogger=logging.getLogger(__name__)
     locallogger.setLevel(loglevel)
 
@@ -409,14 +406,6 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
             from sklearn.preprocessing import MaxAbsScaler
             scaler,est=pickle.load(f)
 
-    #NOTE this is going to just use the first run_id
-
-    codonprime_model = CodonPrimeModel(device=get_device(True, 0),
-                            wsize=40,
-                            scaler_instance=os.path.join(model_root_dir,'ss_{}.pickle'.format(run_ids[0])),
-                        )
-    codonprime_model.build_retrieve_models(os.path.join(model_root_dir,'run_{}'.format(run_ids[0])))
-    locallogger.debug('built model instance')
     while True : 
         peg_df=inQ.get()
         locallogger.debug('retrieved input')
@@ -439,15 +428,12 @@ def model_pred_handler(inQ,outQ,run_ids,model_root_dir,loglevel,triage=-7,datapa
 
             locallogger.debug('Triage  : removed {} pegRNAs, leaving {}'.format(len(pred_scores)-peg_df.shape[0],peg_df.shape[0]))
 
-        dloader = codonprime_model.prepare_data(df=peg_df, y_ref=[], batch_size=512)
-        pred_df = codonprime_model._run_prediction(dloader,y_ref=['AAedit'])
-        locallogger.debug('calculated predictions')
-
-        avg_preds = pred_df.groupby("seq_id", as_index=False).mean(numeric_only=True)
-        pred_out = pd.merge(pred_df, avg_preds, on="seq_id", how="left",suffixes=['','_avg'])
-        pred_out = pd.merge(pred_out,peg_df.set_index(pred_out.index),left_index=True,right_index=True)
-        #pred_out.to_feather('/tmp/pred_out_{}.feather'.format(uuid.uuid4().hex))
-        #locallogger.debug('wrote predictions')
+        pred_out=pegrna_design.model_predicting(
+            peg_df=peg_df,
+            run_ids=run_ids,
+            model_root_dir=model_root_dir,
+            )
+        locallogger.debug('calculated CodonPrimeTX ensemble predictions')
 
         outQ.put(pred_out)
         locallogger.debug('dumped')
@@ -610,7 +596,7 @@ if __name__ == '__main__' :
 
     nicking=ns.get('nicking',False)
     ngsprimer=False
-    run_ids=[0,]
+    run_ids=list(range(5))  # CodonPrimeTX five-model ensemble
     model_root_dir=ns.get('model_root_dir')
 
 
@@ -784,6 +770,9 @@ if len(contexts) > 0 :
             wbar.update()
         wbar.close()
         dfraw=pd.concat(raws,axis=0).reset_index(drop=True)
+        if dfraw.empty:
+            logger.warning('No pegRNA candidates were generated.')
+            sys.exit(0)
         logger.info('    Done.')
 
         logger.info('Feature computation [this may take some time]...')
@@ -812,6 +801,10 @@ if len(contexts) > 0 :
             )
         logger.info('   Done.')
 
+
+    if pred_df.empty:
+        logger.warning('No pegRNA candidates remain for ranking and output.')
+        sys.exit(0)
 
     bs_uaarefs=batchsequencedf.AA_reference.unique()
     p_uaarefs=pred_df.AA_reference.unique()
