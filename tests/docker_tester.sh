@@ -4,7 +4,7 @@ CURDIR=`dirname $0`
 cd $CURDIR/..
 
 dimage="idekerlab/codonprime:0.1.1"
-dbargs="--data /blastdb --blastdb /blastdb/hg38 --model_root_dir /tmp/codonprime/trained_models/exp_2025-11-20_23-00-00/train_val"
+dbargs="--data /blastdb --blastdb /blastdb/hg38 --model_root_dir /tmp/codonprime/trained_models/CodonPrimeTX/train_val"
 
 docker run --rm -v `pwd`:`pwd` ${dimage} direct -i KRAS -s 12 -n V ${dbargs} --output `pwd`/run1
 docker run --rm -v `pwd`:`pwd` ${dimage} direct -i 3845 -s 12 -n V ${dbargs} --output `pwd`/run2
