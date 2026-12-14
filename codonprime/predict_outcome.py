@@ -173,15 +173,27 @@ class CodonPrimeModel:
         return df
 
     def _build_feature_df_from_raw(self, raw_df):
+        from time import perf_counter
+
+        total_start = perf_counter()
         df = raw_df.copy().reset_index(drop=True)
+        print(f"[FEATURE TIMING] Starting feature extraction for {len(df):,} rows", flush=True)
+
+        def timed_step(name, func, frame):
+            print(f"[FEATURE TIMING] {name}: starting", flush=True)
+            start = perf_counter()
+            result = func(frame)
+            elapsed = perf_counter() - start
+            print(f"[FEATURE TIMING] {name}: {elapsed:.3f} s", flush=True)
+            return result
 
         if self.seqinfo_extractor is None:
             raise ValueError("seqinfo_extractor is None.")
 
         if hasattr(self.seqinfo_extractor, "extract_seqinfo"):
-            df = self.seqinfo_extractor.extract_seqinfo(df)
+            df = timed_step("extract_seqinfo", self.seqinfo_extractor.extract_seqinfo, df)
         elif hasattr(self.seqinfo_extractor, "run"):
-            df = self.seqinfo_extractor.run(df)
+            df = timed_step("seqinfo.run", self.seqinfo_extractor.run, df)
         else:
             raise ValueError(
                 "seqinfo_extractor must have .extract_seqinfo(df) or .run(df)."
@@ -190,18 +202,22 @@ class CodonPrimeModel:
         if self.seqfeat_extractor is None:
             raise ValueError("seqfeat_extractor is None.")
 
-        df = self.seqfeat_extractor.add_lengths(df)
-        df = self.seqfeat_extractor.add_poly_features(df)
-        df = self.seqfeat_extractor.add_gc_features(df)
-        df = self.seqfeat_extractor.add_tm_features(df)
-        df = self.seqfeat_extractor.add_spcas9_score(df)
-        df = self.seqfeat_extractor.add_pam_feature(df)
-        df = self.seqfeat_extractor.add_mfe_features(df)
-        df = self.seqfeat_extractor.add_RToverhang_feature(df)
-        df = self.seqfeat_extractor.add_Tm_Wallace(df)
+        for name in (
+            "add_lengths",
+            "add_poly_features",
+            "add_gc_features",
+            "add_tm_features",
+            "add_spcas9_score",
+            "add_pam_feature",
+            "add_mfe_features",
+            "add_RToverhang_feature",
+            "add_Tm_Wallace",
+        ):
+            df = timed_step(name, getattr(self.seqfeat_extractor, name), df)
 
-        df = self._standardize_correction_type(df)
+        df = timed_step("standardize_correction_type", self._standardize_correction_type, df)
 
+        print(f"[FEATURE TIMING] Total feature extraction: {perf_counter() - total_start:.3f} s", flush=True)
         return df
 
     def _add_correction_onehot(self, df):

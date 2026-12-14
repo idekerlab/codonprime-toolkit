@@ -386,7 +386,7 @@ def model_predicting(peg_df, run_ids, model_root_dir):
 
     model_root_dir must contain ClinVar_scaler.pkl and the selected run_N
     directories. The output retains the design/feature columns, per-run
-    predictions, ensemble mean/std and the legacy CLI ranking column.
+    predictions, ensemble mean/std. The ensemble mean is the CLI ranking score.
     """
     if peg_df.empty:
         return peg_df.copy()
@@ -454,6 +454,4 @@ def model_predicting(peg_df, run_ids, model_root_dir):
     out["pred_CodonPrimeTX_std"] = (
         out[run_cols].std(axis=1) if len(run_cols) > 1 else 0.0
     )
-    # Legacy CLI ranking/output alias; not a separate AA-edit prediction head.
-    out["pred_AAedit"] = out["pred_CodonPrimeTX_mean"]
     return out

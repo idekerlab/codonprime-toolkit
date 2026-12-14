@@ -297,9 +297,8 @@ _triage_feature_columns=[
     ]
 
 _summary_feature_columns=[
-        'AA_reference','seq_id','pred_AAedit','sgRNA','PBS','RTT','Scaffold_Optimized',
-        'pegRNA','pam_disrupted',
-        'pred_CodonPrimeTX_mean','pred_CodonPrimeTX_std'
+        'AA_reference','seq_id','pred_CodonPrimeTX_mean','pred_CodonPrimeTX_std',
+        'sgRNA','PBS','RTT','Scaffold_Optimized','pegRNA','pam_disrupted'
         ]
 
 
@@ -458,7 +457,7 @@ def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) :
     from functools import reduce
 
 
-    frame=frame.sort_values('pred_AAedit',ascending=False).reset_index(drop=True)
+    frame=frame.sort_values('pred_CodonPrimeTX_mean',ascending=False).reset_index(drop=True)
     picked_ids_by_aar={ aar : set() for aar in frame.AA_reference.unique() }
     dones=set()
     picked_ext3s=list()
@@ -491,7 +490,7 @@ def summarize(frame,n_summarize,min_acceptable_ext3_distance=2) :
         retval=frame[_summary_feature_columns].copy()
 
 
-    retval=retval.sort_values(['AA_reference','pred_AAedit'],ascending=[True,False])
+    retval=retval.sort_values(['AA_reference','pred_CodonPrimeTX_mean'],ascending=[True,False])
 
     return retval
 
@@ -813,7 +812,7 @@ if len(contexts) > 0 :
         logger.warning("The following amino-acid variants have no pegRNA candidates, likely due to a lack of available PAM sites:\n{}".format(
                         ' '.join(np.setdiff1d(bs_uaarefs,p_uaarefs))))
 
-    pred_df['seq_id']=pred_df.AA_reference+'.'+pred_df.groupby('AA_reference').pred_AAedit.rank(
+    pred_df['seq_id']=pred_df.AA_reference+'.'+pred_df.groupby('AA_reference').pred_CodonPrimeTX_mean.rank(
                             method='first',ascending=False).astype(int).astype(str)
 
     if ns.get('run_spliceai') : 

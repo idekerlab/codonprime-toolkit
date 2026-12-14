@@ -1,0 +1,51 @@
+{
+  "input_csv": "/cellar/users/xiz140/Scripts/CodonPrime/codonPrime_20260611/External_dataset_validation/Mark_et_al/Mark_PE4max-e_processed.csv",
+  "input_sha256": "ba9614475310e20d10a3faba43fb761db89b20a73bd32f5fcb5e1f0317be979c",
+  "base_model_dir": "/home/xiz140/miniconda3/envs/codonprime/lib/python3.10/site-packages/genet/models/DeepPrime/DeepPrime_base",
+  "base_checkpoints": [
+    {
+      "name": "model_0.pt",
+      "sha256": "8e0eb2706babe7a5f77214cbce30f0d2bcbc25c476c80a41f98b293c98ce2f8a"
+    },
+    {
+      "name": "model_1.pt",
+      "sha256": "81f3184d78646d23899799f4cc0986db5f69a933b7532603bf0178f806c485d1"
+    },
+    {
+      "name": "model_2.pt",
+      "sha256": "db943d502e2a2dae10135d1baf4bc123026006ce7b52ca725c3763c27b097601"
+    },
+    {
+      "name": "model_3.pt",
+      "sha256": "32418591dfad20fcb1192fee30da59b0bd23a147bdfc3e1408cdc32635454abb"
+    },
+    {
+      "name": "model_4.pt",
+      "sha256": "20a9fcff3045414a847f9281392e05eab261791e802fd9d0c2cb0d46ed6217a8"
+    }
+  ],
+  "initial_checkpoint": "model_0.pt",
+  "training_target": "NTedit_HEK",
+  "pe_system": "PE2",
+  "cell_type": "HEK293T",
+  "training_config": {
+    "train_prefixes": [
+      "d.",
+      "head."
+    ],
+    "lambda_distill": 0.3,
+    "lr": 0.0001,
+    "epochs": 20,
+    "clip_grad_norm": 5.0
+  },
+  "n_splits": 5,
+  "seed": 42,
+  "batch_size": 512,
+  "weight_decay": 0.0001,
+  "edit_len_max": 3,
+  "epoch_selection": "minimum validation MSE",
+  "device": "cuda:0",
+  "split_rule": "original Train/Test; row-level KFold within Train",
+  "scaler": "original DeepPrime PE2",
+  "train_rows": 16160
+}
