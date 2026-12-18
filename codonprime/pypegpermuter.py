@@ -248,23 +248,64 @@ def extract_symbol(featdict) :
     return 'no_symbol'
 
 
-def remote_protein_to_refseqgene(protein_acc) :
-    try: 
-        esr=Entrez.elink(
-                  db='nuccore',
-                  dbfrom='protein',
-                  id=protein_acc,
-                  retmode='xml',
-                  idtype='acc',
-                  term='RefSeqGene[keyword]')
-    except (RuntimeError,Entrez.URLError) as e : 
-        raise e("Connection issue with NCBI for {}".format(protein_acc))
-        
-    time.sleep(1e-2)
-    linkresult=Entrez.read(esr)
+def remote_protein_to_refseqgene(protein_acc):
+    """Resolve a protein to a RefSeqGene, with a Gene ID fallback."""
+    def links(dbfrom, db, identifier, linkname=None, term=None, idtype=None):
+        params = dict(dbfrom=dbfrom, db=db, id=identifier, retmode='xml')
+        if linkname is not None:
+            params['linkname'] = linkname
+        if term is not None:
+            params['term'] = term
+        if idtype is not None:
+            params['idtype'] = idtype
+        with Entrez.elink(**params) as handle:
+            records = Entrez.read(handle)
+        return list(dict.fromkeys(
+            str(link['Id'])
+            for record in records
+            for group in record.get('LinkSetDb', [])
+            if linkname is None or group.get('LinkName') == linkname
+            for link in group.get('Link', [])
+        ))
 
-    refseqgene_acc=linkresult[0]['LinkSetDb'][0]['Link'][0]['Id']
-    return refseqgene_acc.split('.')
+    candidates = links('protein', 'nuccore', protein_acc,
+                       term='RefSeqGene[keyword]', idtype='acc')
+    if candidates:
+        return candidates[0].split('.')
+
+    logger.info('Direct protein-to-RefSeqGene link unavailable for %s; trying Gene ID.',
+                protein_acc)
+    with Entrez.esearch(db='protein',
+                        term=str(protein_acc) + '[Accession]') as handle:
+        protein_ids = Entrez.read(handle).get('IdList', [])
+    if len(protein_ids) != 1:
+        raise ValueError('Expected one NCBI protein UID for {}; found {}'.format(
+            protein_acc, protein_ids))
+
+    gene_ids = links('protein', 'gene', protein_ids[0], linkname='protein_gene')
+    if not gene_ids:
+        raise ValueError('No NCBI Gene ID found for {}'.format(protein_acc))
+
+    for gene_id in gene_ids:
+        candidates = links('gene', 'nuccore', gene_id,
+                           linkname='gene_nuccore_refseqgene',
+                           term='RefSeqGene[keyword]', idtype='acc')
+        for candidate in candidates:
+            record = get_refseqgene_record(candidate)
+            # Verify the record contains the requested protein CDS.
+            if any(
+                feature.get('GBFeature_key') == 'CDS'
+                and any(q.get('GBQualifier_name') == 'protein_id'
+                        and _versionless(str(q.get('GBQualifier_value', '')))
+                            == _versionless(str(protein_acc))
+                        for q in feature.get('GBFeature_quals', []))
+                for feature in record.get('GBSeq_feature-table', [])
+            ):
+                accession = str(record.get('GBSeq_accession-version') or candidate)
+                return accession.split('.')
+
+    raise ValueError('No RefSeqGene record containing protein {} found via Gene IDs {}'.format(
+        protein_acc, gene_ids))
 
 
 def get_refseqgene_record(rsg_acc) : 
